@@ -189,7 +189,7 @@ export async function sha256Hex(text: string): Promise<string> {
 }
 
 // Public signing page (GitHub Pages, same host as the CRM and timesheet.html).
-export const AGREEMENT_PAGE_BASE = "https://the-doctor-network.github.io/CRM/agreement.html";
+export const AGREEMENT_PAGE_BASE = "https://thedoctornetwork.com.au/candidate-agreement.html";
 
 // Credentialing checklist category the signed PDF is filed under (matches the CRM's
 // CREDENTIALING_SECTIONS key, so filing the PDF there ticks that checklist item).

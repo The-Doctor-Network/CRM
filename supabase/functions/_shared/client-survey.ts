@@ -5,7 +5,7 @@
 // wording that was actually shown.
 
 export const SURVEY_VERSION = "2026-11 v1.0";
-export const SURVEY_PAGE_BASE = "https://the-doctor-network.github.io/CRM/survey.html";
+export const SURVEY_PAGE_BASE = "https://thedoctornetwork.com.au/client-survey.html";
 
 export type Question = { id: string; text: string };
 

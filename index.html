@@ -962,8 +962,8 @@ var PAYMENT_MODELS = ["Hospital pays doctor directly","PAYG via payroll provider
 // It calls TIMESHEET_API_BASE itself for data - kept separate because Supabase's default
 // domain force-rewrites Content-Type on Edge Function GETs, which broke the old
 // server-rendered-HTML-from-the-function approach (browsers showed raw source instead of a page).
-var TIMESHEET_PORTAL_BASE = "https://the-doctor-network.github.io/CRM/timesheet.html";
-var JOB_RADAR_PORTAL_BASE = "https://the-doctor-network.github.io/CRM/job-radar.html";
+var TIMESHEET_PORTAL_BASE = "https://thedoctornetwork.com.au/my-timesheet.html";
+var JOB_RADAR_PORTAL_BASE = "https://thedoctornetwork.com.au/my-job-radar.html";
 var TIMESHEET_API_BASE = "https://vgavcmazlmgflyqlmbns.supabase.co/functions/v1/timesheet-portal";
 var DAYS_OF_WEEK = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 var CAMPAIGN_STATUSES = ["Active","Paused","Completed"];
@@ -1728,7 +1728,7 @@ function rowToDocument(r){
    agreement-portal edge functions (the browser can read them, not edit them), so a signed
    record's audit details can't be changed from the CRM. One live (unsigned) link per doctor:
    "Resend" re-sends the same link; once signed, "Send again" starts a new one. */
-var AGREEMENT_PORTAL_BASE = "https://the-doctor-network.github.io/CRM/agreement.html";
+var AGREEMENT_PORTAL_BASE = "https://thedoctornetwork.com.au/candidate-agreement.html";
 function rowToAgreement(r){
   function t(v){ return v ? new Date(v).getTime() : null; }
   return {
@@ -1843,7 +1843,7 @@ function refreshDoctorAgreementData(doctorId){
    functions (the browser can read them, not edit them). One live (uncompleted) link per client:
    "Resend" re-sends the same link; once completed, "Send again" starts a new one. Completed
    responses also land as a note on the client (the audit's feedback log). */
-var SURVEY_PORTAL_BASE = "https://the-doctor-network.github.io/CRM/survey.html";
+var SURVEY_PORTAL_BASE = "https://thedoctornetwork.com.au/client-survey.html";
 var SURVEY_QUESTIONS = [
   "How quickly did we respond to your requests for doctors (Orders)?",
   "How well did the doctors we put forward match the role (skills, experience, dates and times)?",
