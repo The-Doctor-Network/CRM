@@ -13,7 +13,7 @@ const RESEND_FROM_EMAIL = Deno.env.get("RESEND_FROM_EMAIL");
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-const CONFIRM_PAGE = "https://the-doctor-network.github.io/CRM/confirm.html";
+const CONFIRM_PAGE = "https://thedoctornetwork.com.au/confirm-placement.html";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",

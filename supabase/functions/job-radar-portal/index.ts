@@ -264,7 +264,7 @@ async function sendDoctorConfirmation(admin: any, doctor: any, jobCount: number)
   const gradeText = (GRADE_OPTIONS.find(g => g.value === doctor.grade) || { label: "" }).label;
   const s = doctor.pref_availability_start, e = doctor.pref_availability_end;
   const avail = (s || e) ? `${s ? fmtDate(s) : "Now"} – ${e ? fmtDate(e) : "ongoing"}` : "Flexible";
-  const radarUrl = `${CRM_BASE}job-radar.html?token=${encodeURIComponent(doctor.job_radar_token)}`;
+  const radarUrl = `https://thedoctornetwork.com.au/my-job-radar.html?token=${encodeURIComponent(doctor.job_radar_token)}`;
   const boardUrl = jobsBoardUrlFor(doctor.specialty || "");
   const unsubUrl = `${radarUrl}&stop=1`;
   const matchLine = jobCount > 0
