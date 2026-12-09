@@ -3474,7 +3474,7 @@ function confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, n
   var subject = "Split placement confirmation - " + hospName + " - " + docTitle;
   var body = '<p>Hi ' + escapeHtml(first || "there") + ',</p>' +
     '<p>Please find below the booking details for ' + escapeHtml(docTitle) + ' at ' + escapeHtml(hospName) + ', placed through our partner arrangement. As agreed, ' + escapeHtml(agency) + ' manages the client side and The Doctor Network manages the doctor side, with the agency margin split ' + tdnPct + '/' + partnerPct + '.</p>' +
-    confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", escapeHtml(hospName)], ["Dates", confShortDates(p)],
+    confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
       ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([
       ["Client charge rate", clientRate !== null ? escapeHtml(confMoney(clientRate) + " " + unit + " + GST") : ""],
       ["Agency margin", marginTxt ? escapeHtml(marginTxt + ", split " + splitTxt) : ""],
@@ -3525,7 +3525,7 @@ function placementConfirmationDraft(p, party){
       ? " ($" + (revNum(p.candidateRate) * revNum(p.marginPercent) / 100).toLocaleString("en-AU", { maximumFractionDigits: 2 }) + " " + (p.rateType === "Hourly Rate" ? "per hour" : p.rateType === "Weekly Rate" ? "per week" : "per day") + " + GST)" : "";
     body = '<p>Hi ' + escapeHtml(first || "there") + ',</p>' +
       '<p>Thanks so much for accepting ' + escapeHtml(docTitle || "the doctor") + ' for the ' + escapeHtml(hospName) + ' ' + (isPermPlacement(p) ? "role" : "locum") + '. Here\'s a quick snapshot of the booking:</p>' +
-      confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", escapeHtml(hospName)], ["Dates", confShortDates(p)],
+      confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
         ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([["Agency fee", feeTxt ? escapeHtml(feeTxt) + " of the doctor's remuneration" + escapeHtml(feeDay) : ""]])) +
       '<p>The full confirmation, including travel, accommodation, timesheets, invoicing and our terms, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
       CONF_BUTTON_MARKER +
