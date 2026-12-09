@@ -3445,12 +3445,14 @@ function confShortDates(p){
   return escapeHtml(out) + (extra.length ? "<br>" + escapeHtml(extra.join(", ")) : "");
 }
 // Email-safe snapshot box for the short confirmation email.
+// Stacked label-over-value rows: reads well on a phone as well as desktop.
 function confSnapshot(rows){
-  return '<table style="border-collapse:collapse;margin:4px 0 8px;background:#F4F7F5;border-left:3px solid #2F5D46;"><tr><td style="padding:10px 14px;"><table style="border-collapse:collapse;">' +
-    rows.map(function(r){
-      return '<tr><td style="padding:4px 14px 4px 0;color:#6B7478;white-space:nowrap;vertical-align:top;">' + escapeHtml(r[0]) + '</td>' +
-        '<td style="padding:4px 0;"><strong>' + (r[1] || '<span style="color:#B23B21;">[add details]</span>') + '</strong></td></tr>';
-    }).join("") + '</table></td></tr></table>';
+  return '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;width:100%;max-width:560px;margin:6px 0 18px;background:#F4F7F5;border-left:3px solid #2F5D46;border-radius:6px;"><tr><td style="padding:6px 18px;">' +
+    rows.map(function(r, i){
+      return '<div style="padding:11px 0;' + (i ? 'border-top:1px solid #E1E8E4;' : '') + '">' +
+        '<div style="font-size:11px;line-height:16px;letter-spacing:0.08em;text-transform:uppercase;color:#2F5D46;font-weight:bold;margin:0 0 3px;">' + escapeHtml(r[0]) + '</div>' +
+        '<div style="font-size:15px;line-height:22px;color:#1F2A24;">' + (r[1] || '<span style="color:#B23B21;">[add details]</span>') + '</div></div>';
+    }).join("") + '</td></tr></table>';
 }
 
 /* Split placements through a partner agency (e.g. Atmos Medical): the partner handles the client side,
@@ -3483,7 +3485,7 @@ function confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, n
   var unit = p.rateType === "Hourly Rate" ? "per hour" : p.rateType === "Weekly Rate" ? "per week" : "per day";
   var margin = placementMarginPerUnit(p), clientRate = placementClientRatePerUnit(p);
   var marginTxt = margin !== null ? confMoney(margin) + " " + unit + " + GST" : "";
-  var splitTxt = tdnPct + "% " + tdnName.replace(/ Pty Ltd$/i, "") + " / " + partnerPct + "% " + agency;
+  var splitTxt = tdnPct + "% The Doctor Network / " + partnerPct + "% " + agency;
   var freq = placementInvoiceFrequency(p);
   var freqTxt = freq === "Monthly" ? "at the end of each calendar month (or at the end of the placement if sooner)" :
     freq === "End of placement" ? "at the end of the placement" : freq === "Weekly" ? "weekly" : freq === "Fortnightly" ? "fortnightly" : String(freq).toLowerCase();

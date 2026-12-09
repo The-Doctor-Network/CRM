@@ -87,8 +87,10 @@ Deno.serve(async (req: Request) => {
     const m = html.match(/<(p|div)[^>]*>[^<]*(?:<[^>]+>[^<]*)*?accept[\s\S]*?<\/\1>/i);
     html = m && m.index !== undefined ? html.slice(0, m.index + m[0].length) + button + html.slice(m.index + m[0].length) : html + button;
   }
-  if (me?.email_signature_html) html += `<div style="margin-top:14px;">${me.email_signature_html}</div>`;
-  html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1F2A24;">${html}</div>`;
+  // Give plain paragraphs explicit spacing (some mail apps strip default margins, which crowds the email on phones).
+  html = html.replace(/<p>/gi, '<p style="margin:0 0 14px;">');
+  if (me?.email_signature_html) html += `<div style="margin-top:20px;">${me.email_signature_html}</div>`;
+  html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#1F2A24;max-width:600px;">${html}</div>`;
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
