@@ -2008,7 +2008,7 @@ function placementToRow(p){
     perm_salary: numOrNull(p.permSalary), perm_fee_percent: numOrNull(p.permFeePercent),
     booking_route: p.bookingRoute||null, split_agency_name: p.splitAgencyName||null, tdn_split_percent: numOrNull(p.tdnSplitPercent),
     second_recruiter_user_id: p.secondRecruiterUserId||null, second_recruiter_percent: numOrNull(p.secondRecruiterPercent),
-    travel_notes: p.travelNotes||null, vehicle_notes: p.vehicleNotes||null, accommodation_notes: p.accommodationNotes||null,
+    travel_notes: p.travelNotes||null, oncall_notes: p.oncallNotes||null, vehicle_notes: p.vehicleNotes||null, accommodation_notes: p.accommodationNotes||null,
     agency_fee_text: p.agencyFeeText||null, client_contact_name: p.clientContactName||null, client_contact_email: p.clientContactEmail||null,
     days_of_week: p.daysOfWeek||[], split_fees: p.splitFees||[], custom_fields: p.customFields||{},
     created_at: new Date(p.createdAt||Date.now()).toISOString(),
@@ -2044,7 +2044,7 @@ function rowToPlacement(r){
     permSalary: numStr(r.perm_salary), permFeePercent: numStr(r.perm_fee_percent),
     bookingRoute: r.booking_route||"", splitAgencyName: r.split_agency_name||"", tdnSplitPercent: numStr(r.tdn_split_percent),
     secondRecruiterUserId: r.second_recruiter_user_id||"", secondRecruiterPercent: numStr(r.second_recruiter_percent),
-    travelNotes: r.travel_notes||"", vehicleNotes: r.vehicle_notes||"", accommodationNotes: r.accommodation_notes||"",
+    travelNotes: r.travel_notes||"", oncallNotes: r.oncall_notes||"", vehicleNotes: r.vehicle_notes||"", accommodationNotes: r.accommodation_notes||"",
     agencyFeeText: r.agency_fee_text||"", clientContactName: r.client_contact_name||"", clientContactEmail: r.client_contact_email||"",
     daysOfWeek: r.days_of_week||[], splitFees: r.split_fees||[], customFields: r.custom_fields||{},
     createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
@@ -2625,7 +2625,7 @@ var PLACEMENT_FIELD_KEYS = [
   "timesheetApproverName","timesheetApproverEmail","timesheetApproverPhone","timesheetFrequency","timesheetFrequencyCustomDays","paymentModel",
   "status","applicantStatus","jobStatusLabel",
   "placementSummary","termsFileName","recruiter","recruiterUserId",
-  "travelNotes","vehicleNotes","accommodationNotes","agencyFeeText","clientContactName","clientContactEmail",
+  "travelNotes","oncallNotes","vehicleNotes","accommodationNotes","agencyFeeText","clientContactName","clientContactEmail",
   "marginType","marginPercent","invoiceFrequency","clientPaymentTermsDays","hoursPerDay","permSalary","permFeePercent","bookingRoute","splitAgencyName","tdnSplitPercent","secondRecruiterUserId","secondRecruiterPercent"
 ];
 function placementFromData(data){
@@ -3416,6 +3416,12 @@ function confSection(title, valueHtml){
 }
 var CONF_TOB_PARAGRAPH = "In accordance with our Terms of Business, the Locum Doctor and the Client must notify us if they return to work at the facility within 12 months of the last day of the Locum Doctor’s locum assignment booked through us. In the event that the Locum Doctor is re-appointed to undertake a locum or substantive assignment within the period of 12 months of the last day of the Locum’s appointment, the Client shall pay to us the full charges for locum or substantive placement as set out in our Terms of Business.";
 
+// Day-rate wording: "inclusive of on-call" unless on-call / call-back is paid separately.
+function confRateSentence(p, rate, word){
+  if (!rate) return "";
+  return "The doctor's " + (word ? word + " " : "") + "rate is " + escapeHtml(rate) + " + GST (If Applicable) per shift" +
+    (p.oncallNotes ? ". On-call and call-back are paid in addition, as set out below." : " inclusive of on-call (24-hour period)");
+}
 var CONF_BUTTON_MARKER = '<p>[Accept booking button]</p>';
 function confShortDate(iso){
   if (!iso) return "";
@@ -3458,7 +3464,7 @@ function placementConfirmationDraft(p, party){
     body = '<p>Hi ' + escapeHtml(first || "there") + ',</p>' +
       '<p>Thanks so much for accepting ' + escapeHtml(docTitle || "the doctor") + ' for the ' + escapeHtml(hospName) + ' ' + (isPermPlacement(p) ? "role" : "locum") + '. Here\'s a quick snapshot of the booking:</p>' +
       confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", escapeHtml(hospName)], ["Dates", confShortDates(p)],
-        ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""], ["Agency fee", feeTxt ? escapeHtml(feeTxt) + " of the doctor's remuneration" + escapeHtml(feeDay) : ""]]) +
+        ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([["Agency fee", feeTxt ? escapeHtml(feeTxt) + " of the doctor's remuneration" + escapeHtml(feeDay) : ""]])) +
       '<p>The full confirmation, including travel, accommodation, timesheets, invoicing and our terms, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
       CONF_BUTTON_MARKER +
       '<p>Any questions or changes, just reply to this email.</p>' +
@@ -3471,7 +3477,8 @@ function placementConfirmationDraft(p, party){
       confSection("Dates", confDatesText(p)) +
       confSection("Travel", nl(p.travelNotes)) +
       confSection("Vehicle", nl(p.vehicleNotes)) +
-      confSection("Doctor Rate", rate ? "The doctor's rate is " + escapeHtml(rate) + " + GST (If Applicable) per shift inclusive of on-call (24-hour period)" : "") +
+      confSection("Doctor Rate", confRateSentence(p, rate, "")) +
+      (p.oncallNotes ? confSection("On-call & Call-back", nl(p.oncallNotes)) : "") +
       confSection("Agency Fee", confAgencyFee(p) ? "Calculated at " + escapeHtml(confAgencyFee(p)) + " of the doctor's total remuneration." : "") +
       '<p>' + escapeHtml(CONF_TOB_PARAGRAPH) + '</p>' +
       '<p>If the Locum Doctor or Client wishes to make any changes to this document, they must notify us prior to commencement of the locum. The contents and format of this document are the intellectual property of ours and should not be forwarded to any persons or organisations not involved with the recruitment process.</p>' +
@@ -3482,7 +3489,7 @@ function placementConfirmationDraft(p, party){
     body = '<p>Hi ' + escapeHtml(dfirst || "there") + ',</p>' +
       '<p>Great news, your booking at ' + escapeHtml(hospName) + ' is confirmed! Here\'s a quick snapshot:</p>' +
       confSnapshot([["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
-        ["Your rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""], ["Travel", nl(p.travelNotes)], ["Accommodation", nl(p.accommodationNotes)]]) +
+        ["Your rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([["Travel", nl(p.travelNotes)], ["Accommodation", nl(p.accommodationNotes)]])) +
       '<p>The full confirmation, including cancellation, insurance, payment, timesheets and travel expenses, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
       CONF_BUTTON_MARKER +
       '<p>Any questions, just reply to this email or give me a call.</p>' +
@@ -3495,7 +3502,8 @@ function placementConfirmationDraft(p, party){
       confSection("Dates", confDatesText(p)) +
       confSection("Travel", nl(p.travelNotes)) +
       confSection("Accommodation", nl(p.accommodationNotes)) +
-      confSection("Doctor " + confRateWord(p).charAt(0).toUpperCase() + confRateWord(p).slice(1) + " Rate", rate ? "The doctor's " + confRateWord(p) + " rate is " + escapeHtml(rate) + " + GST (If Applicable) per shift inclusive of on-call (24-hour period)" : "") +
+      confSection("Doctor " + confRateWord(p).charAt(0).toUpperCase() + confRateWord(p).slice(1) + " Rate", confRateSentence(p, rate, confRateWord(p))) +
+      (p.oncallNotes ? confSection("On-call & Call-back", nl(p.oncallNotes)) : "") +
       confSection("Cancellation", "All parties can cancel this agreement giving one weeks’ notice for engagements lasting less than three months and giving two weeks’ notice for engagements lasting three months or longer. This agreement can further be canceled with immediate effect on the grounds of serious misconduct. No penalties are payable under these cancellation circumstances.") +
       confSection("Insurance", "You are strongly encouraged to purchase professional indemnity insurance, public liability insurance, and workers compensation in addition to any level of insurance cover the hospital may provide. Please also consider purchasing contents insurance to cover your possessions while traveling.") +
       confSection("Other client appointments", escapeHtml(CONF_TOB_PARAGRAPH)) +
@@ -7330,6 +7338,7 @@ function addPlacementModalHtml(existing, prefill){
       '<div class="form-row"><label>Agency fee (for client confirmation)</label><input type="text" name="agencyFeeText" value="'+escapeHtml(p.agencyFeeText)+'" placeholder="e.g. 15% - defaults to the margin %" /></div>'+
       '<div class="form-row"></div>'+
     '</div>'+
+    '<div class="form-row"><label>On-call &amp; call-back rates</label><textarea name="oncallNotes" rows="2" placeholder="Only if paid on top of the day rate, e.g. $10/hr while on call; $400/hr when called back">'+escapeHtml(p.oncallNotes)+'</textarea></div>'+
     '<div class="form-row"><label>Travel</label><textarea name="travelNotes" rows="2" placeholder="e.g. Return flights Perth - Port Macquarie booked by the hospital">'+escapeHtml(p.travelNotes)+'</textarea></div>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Vehicle (client confirmation)</label><textarea name="vehicleNotes" rows="2" placeholder="e.g. Hire car provided by hospital">'+escapeHtml(p.vehicleNotes)+'</textarea></div>'+
