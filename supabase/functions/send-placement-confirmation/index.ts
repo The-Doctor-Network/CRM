@@ -45,7 +45,7 @@ Deno.serve(async (req: Request) => {
 
   let b: any; try { b = await req.json(); } catch { return json({ error: "Invalid request" }, 400); }
   const placementId = String(b.placementId || "");
-  const party = b.party === "client" ? "client" : b.party === "doctor" ? "doctor" : "";
+  const party = b.party === "client" ? "client" : b.party === "doctor" ? "doctor" : b.party === "agency" ? "agency" : "";
   const to = emailList(b.toEmail)[0];
   const cc = emailList(b.cc).filter((e) => e !== to);
   const subject = String(b.subject || "").trim();
@@ -107,7 +107,7 @@ Deno.serve(async (req: Request) => {
   await admin.from("placement_confirmations").update({ resend_message_id: rj.id }).eq("id", conf.id);
   await admin.from("notes").insert({
     id: "note_conf_" + crypto.randomUUID().replace(/-/g, "").slice(0, 12), linked_type: "placement", linked_id: placementId, note_type: "Update",
-    text: `${party === "client" ? "Client" : "Doctor"} placement confirmation sent to ${b.toName ? b.toName + " " : ""}<${to}>${cc.length ? " (cc " + cc.join(", ") + ")" : ""} for acceptance.`,
+    text: `${party === "client" ? "Client" : party === "agency" ? "Split (partner agency)" : "Doctor"} placement confirmation sent to ${b.toName ? b.toName + " " : ""}<${to}>${cc.length ? " (cc " + cc.join(", ") + ")" : ""} for acceptance.`,
     date: new Date().toISOString().slice(0, 10), created_by: userEmail, created_at: new Date().toISOString()
   });
   const { data: fresh } = await admin.from("placement_confirmations").select("id, placement_id, party, to_name, to_email, cc, subject, status, sent_at, opened_at, accepted_at, accepted_name, sent_by").eq("id", conf.id).single();
