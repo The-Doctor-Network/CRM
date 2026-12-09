@@ -913,6 +913,11 @@ td.checkcell, th.checkcell{width:34px; text-align:center;}
   input, select, textarea{font-size:16px !important;}
 }
 .conf-page-wrap summary{cursor:pointer;padding:8px 0;}
+.clickable-row{cursor:pointer;} .clickable-row:hover td{background:var(--paper-50);}
+.email-link{color:var(--teal-700);font-weight:600;}
+.email-meta{font-size:13px;color:var(--ink-600);margin:0 0 12px;display:grid;gap:3px;}
+.email-meta span{display:inline-block;width:48px;color:var(--ink-400);font-weight:600;}
+.email-frame{width:100%;min-height:200px;border:1px solid var(--line);border-radius:10px;background:#fff;}
 </style>
 </head>
 <body>
@@ -5607,8 +5612,8 @@ function renderNotesTab(linkedType, linkedId){
     html += '<div class="panel" style="margin-top:16px;"><h2>Recent emails</h2>'+
       '<div class="table-wrap"><table><thead><tr><th>Subject</th><th>To</th><th>Status</th><th>Sent</th></tr></thead><tbody>';
     sentEmails.forEach(function(e){
-      html += '<tr>'+
-        '<td>'+escapeHtml(e.subject||"(no subject)")+'</td>'+
+      html += '<tr class="clickable-row" data-action="view-sent-email" data-id="'+escapeHtml(e.id)+'" title="Open this email">'+
+        '<td><span class="email-link">'+escapeHtml(e.subject||"(no subject)")+'</span></td>'+
         '<td>'+escapeHtml(e.toEmail)+'</td>'+
         '<td>'+emailStatusBadgeHtml(e.status)+'</td>'+
         '<td class="mono">'+fmtDate(new Date(e.sentAt).toISOString().slice(0,10))+'</td>'+
@@ -5622,6 +5627,33 @@ function renderNotesTab(linkedType, linkedId){
 // A single document row shared by the credentialing checklist and the "Other documents"
 // fallback list - includes inline category/expiry editing since (unlike the generic
 // renderDocumentsTab list used for hospitals/clients) these fields matter here.
+// Opens a sent email (saved copy) in a modal. The body is shown in a sandboxed frame so its styles can't leak into the CRM.
+function openSentEmail(id){
+  var e = null; state.sentEmails.forEach(function(x){ if (x.id === id) e = x; });
+  openModal('<h2>' + escapeHtml(e ? (e.subject || "(no subject)") : "Email") + '</h2><div class="sub">Loading email...</div>', "lg");
+  invokeEdgeFunction("email-content", { action: "view", id: id }).then(function(r){
+    if (!document.getElementById("modal-overlay")) return;
+    if (!r.ok){ openModal('<h2>Email</h2><p>' + escapeHtml(r.error || "Couldn't load this email.") + '</p><div class="form-actions"><button type="button" class="btn" data-action="close-modal">Close</button></div>', "lg"); return; }
+    var d = r.data;
+    var sent = d.sentAt ? new Date(d.sentAt).toLocaleString("en-AU", { day:"numeric", month:"short", year:"numeric", hour:"numeric", minute:"2-digit" }) : "";
+    var meta = '<div class="email-meta">' +
+      (d.from ? '<div><span>From</span>' + escapeHtml(d.from) + '</div>' : '') +
+      '<div><span>To</span>' + escapeHtml(d.to || "") + '</div>' +
+      (d.cc ? '<div><span>CC</span>' + escapeHtml(d.cc) + '</div>' : '') +
+      '<div><span>Sent</span>' + escapeHtml(sent) + ' &nbsp;' + emailStatusBadgeHtml(d.status) + '</div></div>';
+    var body = d.available
+      ? '<iframe class="email-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" id="email-frame"></iframe>'
+      : '<div class="note-box">A copy of this email wasn\'t saved, so it can\'t be shown here. Emails sent from now on are saved automatically and can be opened.</div>';
+    openModal('<h2>' + escapeHtml(d.subject || "(no subject)") + '</h2>' + meta + body +
+      '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Close</button></div>', "lg");
+    if (d.available){
+      var fr = document.getElementById("email-frame");
+      var doc = d.html ? d.html : '<pre style="white-space:pre-wrap;font-family:Arial,sans-serif;font-size:14px;">' + escapeHtml(d.text) + '</pre>';
+      fr.onload = function(){ try { fr.style.height = Math.min(Math.max(fr.contentDocument.body.scrollHeight + 40, 200), 2000) + "px"; } catch (err) {} };
+      fr.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>body{margin:16px;font-family:Arial,Helvetica,sans-serif;}</style></head><body>' + doc + '</body></html>';
+    }
+  });
+}
 function credentialDocRowHtml(doc){
   return '<div class="doc-row cred-doc-row">'+
     '<span class="doc-icon">'+fileKindIcon(doc.mimeType)+'</span>'+
@@ -7083,8 +7115,8 @@ function renderInvoiceDetail(id){
     html += '<div class="panel no-print" style="margin-top:16px;"><h2>Email history</h2>'+
       '<div class="table-wrap"><table><thead><tr><th>Subject</th><th>To</th><th>Status</th><th>Sent</th></tr></thead><tbody>';
     invSentEmails.forEach(function(e){
-      html += '<tr>'+
-        '<td>'+escapeHtml(e.subject||"(no subject)")+'</td>'+
+      html += '<tr class="clickable-row" data-action="view-sent-email" data-id="'+escapeHtml(e.id)+'" title="Open this email">'+
+        '<td><span class="email-link">'+escapeHtml(e.subject||"(no subject)")+'</span></td>'+
         '<td>'+escapeHtml(e.toEmail)+'</td>'+
         '<td>'+emailStatusBadgeHtml(e.status)+'</td>'+
         '<td class="mono">'+fmtDate(new Date(e.sentAt).toISOString().slice(0,10))+'</td>'+
@@ -8025,6 +8057,7 @@ document.addEventListener("click", function(e){
     render();
   }
   else if (action === "go-back"){ goBack(); }
+  else if (action === "view-sent-email"){ openSentEmail(actEl.getAttribute("data-id")); }
   else if (action === "toggle-rail"){ document.body.classList.toggle("rail-open"); }
   else if (action === "close-rail"){ document.body.classList.remove("rail-open"); }
   else if (action === "home-date-prev"){ homeDate = addDaysISO(homeDate || todayISO(), -1); render(); }
