@@ -5292,6 +5292,12 @@ function selectOptionsHtml(options, current, allLabel){
   return html;
 }
 
+// Every source used on a doctor record, A-Z, for the Source filter dropdown.
+function doctorSourceOptions(){
+  var seen = {}, out = [];
+  state.doctors.forEach(function(d){ var v = (d.source||"").trim(); if (v && !seen[v.toLowerCase()]){ seen[v.toLowerCase()] = true; out.push(v); } });
+  return out.sort(function(a,b){ return a.localeCompare(b); });
+}
 function filterRowSelect(name, value, options, allLabel){
   return '<th><select data-filter-field="'+name+'">'+selectOptionsHtml(options, value, allLabel||"All")+'</select></th>';
 }
@@ -5317,7 +5323,7 @@ function renderDoctorsList(){
       (!f.email || (d.email||"").toLowerCase().indexOf(f.email.toLowerCase())>=0) &&
       (!f.position || (d.position||"").toLowerCase().indexOf(f.position.toLowerCase())>=0) &&
       (!f.recruiter || (d.recruiter||"").toLowerCase().indexOf(f.recruiter.toLowerCase())>=0) &&
-      (!f.source || (d.source||"").toLowerCase().indexOf(f.source.toLowerCase())>=0) &&
+      (!f.source || (d.source||"").trim().toLowerCase() === f.source.toLowerCase()) &&
       (!f.radar || f.radar === "all" || (f.radar === "saved" ? !!d.radarSavedAt : !d.radarSavedAt));
   });
   list.sort(function(a,b){
@@ -5369,7 +5375,7 @@ function renderDoctorsList(){
       filterRowInput("location", f.location)+
       filterRowInput("position", f.position)+
       filterRowInput("recruiter", f.recruiter)+
-      filterRowInput("source", f.source)+
+      filterRowSelect("source", f.source, doctorSourceOptions())+
       '<th></th>'+
     '</tr>'+
   '</thead><tbody>';
