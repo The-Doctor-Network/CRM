@@ -3403,8 +3403,8 @@ function confDatesText(p){
 }
 function confAgencyText(){
   var a = state.settings.agency || {};
-  return [escapeHtml(a.name || "The Doctor Network Aus Pty Ltd"), a.abn ? "ABN " + escapeHtml(a.abn) : "", escapeHtml(a.address || ""),
-    [a.phone, a.email].filter(Boolean).map(escapeHtml).join(" · ")].filter(Boolean).join("<br>");
+  // Business name and ABN only - no address or personal contact details on confirmations.
+  return [escapeHtml(a.name || "The Doctor Network Aus Pty Ltd"), a.abn ? "ABN " + escapeHtml(a.abn) : ""].filter(Boolean).join("<br>");
 }
 function confAgencyFee(p){
   if (p.agencyFeeText) return p.agencyFeeText;
