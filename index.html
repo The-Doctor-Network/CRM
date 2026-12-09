@@ -912,6 +912,7 @@ td.checkcell, th.checkcell{width:34px; text-align:center;}
   .two-col{grid-template-columns:1fr !important;}
   input, select, textarea{font-size:16px !important;}
 }
+.conf-page-wrap summary{cursor:pointer;padding:8px 0;}
 </style>
 </head>
 <body>
@@ -3415,6 +3416,28 @@ function confSection(title, valueHtml){
 }
 var CONF_TOB_PARAGRAPH = "In accordance with our Terms of Business, the Locum Doctor and the Client must notify us if they return to work at the facility within 12 months of the last day of the Locum Doctor’s locum assignment booked through us. In the event that the Locum Doctor is re-appointed to undertake a locum or substantive assignment within the period of 12 months of the last day of the Locum’s appointment, the Client shall pay to us the full charges for locum or substantive placement as set out in our Terms of Business.";
 
+var CONF_BUTTON_MARKER = '<p>[Accept booking button]</p>';
+function confShortDate(iso){
+  if (!iso) return "";
+  var q = iso.split("-");
+  return new Date(Date.UTC(+q[0], +q[1]-1, +q[2])).toLocaleDateString("en-AU", { weekday:"short", day:"numeric", month:"short", year:"numeric", timeZone:"UTC" });
+}
+function confShortDates(p){
+  if (!p.startDate) return "";
+  var out = confShortDate(p.startDate) + (p.endDate ? " – " + confShortDate(p.endDate) : " (ongoing)");
+  var extra = [];
+  if ((p.daysOfWeek||[]).length) extra.push(p.daysOfWeek.length === 5 && p.daysOfWeek.join() === "Mon,Tue,Wed,Thu,Fri" ? "Mon–Fri" : p.daysOfWeek.join(", "));
+  if (p.startTime && p.endTime) extra.push(p.startTime + "–" + p.endTime);
+  return escapeHtml(out) + (extra.length ? "<br>" + escapeHtml(extra.join(", ")) : "");
+}
+// Email-safe snapshot box for the short confirmation email.
+function confSnapshot(rows){
+  return '<table style="border-collapse:collapse;margin:4px 0 8px;background:#F4F7F5;border-left:3px solid #2F5D46;"><tr><td style="padding:10px 14px;"><table style="border-collapse:collapse;">' +
+    rows.map(function(r){
+      return '<tr><td style="padding:4px 14px 4px 0;color:#6B7478;white-space:nowrap;vertical-align:top;">' + escapeHtml(r[0]) + '</td>' +
+        '<td style="padding:4px 0;"><strong>' + (r[1] || '<span style="color:#B23B21;">[add details]</span>') + '</strong></td></tr>';
+    }).join("") + '</table></td></tr></table>';
+}
 function placementConfirmationDraft(p, party){
   var doc = findDoctor(p.doctorId), hosp = findHospital(p.hospitalId);
   var docName = doc ? doc.name : "", hospName = hosp ? hosp.name : "";
@@ -3424,15 +3447,23 @@ function placementConfirmationDraft(p, party){
   var position = escapeHtml(p.jobTitle || p.placementTitle || "");
   var rate = confRateText(p);
   var nl = function(s){ return escapeHtml(s || "").replace(/\n/g, "<br>"); };
-  var body, toName, toEmail;
+  var body, page, toName, toEmail;
   if (party === "client"){
     toName = p.clientContactName || (hosp && (hosp.contactFirstName || hosp.contactName)) || "";
     toEmail = p.clientContactEmail || (hosp && hosp.contactEmail) || p.billingEmail || "";
     var first = (toName || "").trim().split(/\s+/)[0] || "";
+    var feeTxt = confAgencyFee(p);
+    var feeDay = (p.marginType === MARGIN_TYPES[0] && revNum(p.marginPercent) !== null && revNum(p.candidateRate) !== null && p.rateType !== "Fixed Fee")
+      ? " ($" + (revNum(p.candidateRate) * revNum(p.marginPercent) / 100).toLocaleString("en-AU", { maximumFractionDigits: 2 }) + " " + (p.rateType === "Hourly Rate" ? "per hour" : p.rateType === "Weekly Rate" ? "per week" : "per day") + " + GST)" : "";
     body = '<p>Hi ' + escapeHtml(first || "there") + ',</p>' +
-      '<p>Please see below placement confirmation details for:</p>' +
-      '<p><strong>' + escapeHtml(subject) + '</strong></p>' +
-      '<p>Please select "Accept" to confirm the booking.</p>' +
+      '<p>Thanks so much for accepting ' + escapeHtml(docTitle || "the doctor") + ' for the ' + escapeHtml(hospName) + ' ' + (isPermPlacement(p) ? "role" : "locum") + '. Here\'s a quick snapshot of the booking:</p>' +
+      confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", escapeHtml(hospName)], ["Dates", confShortDates(p)],
+        ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""], ["Agency fee", feeTxt ? escapeHtml(feeTxt) + " of the doctor's remuneration" + escapeHtml(feeDay) : ""]]) +
+      '<p>The full confirmation, including travel, accommodation, timesheets, invoicing and our terms, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
+      CONF_BUTTON_MARKER +
+      '<p>Any questions or changes, just reply to this email.</p>' +
+      '<p>Kindest regards,</p>';
+    page =
       confSection("Doctor", escapeHtml(docTitle)) +
       confSection("Hospital", hospText) +
       confSection("Agency", confAgencyText()) +
@@ -3444,15 +3475,19 @@ function placementConfirmationDraft(p, party){
       confSection("Agency Fee", confAgencyFee(p) ? "Calculated at " + escapeHtml(confAgencyFee(p)) + " of the doctor's total remuneration." : "") +
       '<p>' + escapeHtml(CONF_TOB_PARAGRAPH) + '</p>' +
       '<p>If the Locum Doctor or Client wishes to make any changes to this document, they must notify us prior to commencement of the locum. The contents and format of this document are the intellectual property of ours and should not be forwarded to any persons or organisations not involved with the recruitment process.</p>' +
-      '<p>This is a Client Confirmation Letter and is the agreement relating to the Locum Assignment. Please note that this document is intended to be read in conjunction with our Terms of Business. If you do not have a copy of our Terms of Business please contact your recruitment consultant to request a copy.</p>' +
-      '<p>Kindest Regards,</p>';
+      '<p>This is a Client Confirmation Letter and is the agreement relating to the Locum Assignment. Please note that this document is intended to be read in conjunction with our Terms of Business. If you do not have a copy of our Terms of Business please contact your recruitment consultant to request a copy.</p>';
   } else {
     toName = docName; toEmail = doc ? doc.email : "";
     var dfirst = doc ? (doc.firstName || docName.split(/\s+/)[0]) : "";
     body = '<p>Hi ' + escapeHtml(dfirst || "there") + ',</p>' +
-      '<p>Please see below placement confirmation details for:</p>' +
-      '<p><strong>' + escapeHtml(subject) + '</strong></p>' +
-      '<p>Please "Accept" to confirm the booking.</p>' +
+      '<p>Great news, your booking at ' + escapeHtml(hospName) + ' is confirmed! Here\'s a quick snapshot:</p>' +
+      confSnapshot([["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
+        ["Your rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""], ["Travel", nl(p.travelNotes)], ["Accommodation", nl(p.accommodationNotes)]]) +
+      '<p>The full confirmation, including cancellation, insurance, payment, timesheets and travel expenses, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
+      CONF_BUTTON_MARKER +
+      '<p>Any questions, just reply to this email or give me a call.</p>' +
+      '<p>Kind regards,</p>';
+    page =
       confSection("Doctor", escapeHtml(docTitle)) +
       confSection("Hospital", hospText) +
       confSection("Agency", confAgencyText()) +
@@ -3468,10 +3503,9 @@ function placementConfirmationDraft(p, party){
       confSection("Provider Numbers", "You can use HPOS/PRODA to apply for new provider numbers which will be issued immediately. If you do not want to use this service, we will provide you with a provider number application and organise the lodgement for you.") +
       confSection("Timesheets", "Your timesheet request will be sent to you at the end of each week worked via email. The timesheet needs to show your work hours, break time, and daily/hourly rate. Please be aware that you are required by law to have an unpaid meal break per shift of at least 30 min.") +
       confSection("Travel Expenses", "It is your responsibility to keep receipts for any travel expenses you personally incur in relation to this locum engagement and to forward a legible photo or scan to us before the completion of the engagement. We will then initiate the appropriate refund based on the travel arrangements agreed on prior to the commencement of the engagement. If you decide to end your locum engagement before the booking end date (see page 1), you agree to personally cover all travel expenses to us and/or the hospital that has incurred or will incur for the remainder of time until the booked end date. If you require a travel booking change or cancellation you agree to cover any additional costs resulting from such alterations (including costs of follow-up travel like car hire or train tickets). The new travel arrangements have to enable you to fulfill your locum engagement without any constraints.") +
-      confSection("WHS and Engagement Issues", "If you are injured during your locum engagement you need to inform us and the hospital immediately. If you experience any problems or if there are any complaints about you within the context of your locum engagement you are required to inform us within 24 hours.") +
-      '<p>Kind Regards,</p>';
+      confSection("WHS and Engagement Issues", "If you are injured during your locum engagement you need to inform us and the hospital immediately. If you experience any problems or if there are any complaints about you within the context of your locum engagement you are required to inform us within 24 hours.");
   }
-  return { subject: subject, body: body, toName: toName, toEmail: toEmail };
+  return { subject: subject, body: body, page: page, toName: toName, toEmail: toEmail };
 }
 
 function confStatusHtml(c){
@@ -3503,7 +3537,9 @@ function placementConfirmationModalHtml(p, party){
     '<div class="form-row"><label>Email <span class="sub" style="font-weight:500;">— edit anything; red [add details] lines are empty on the placement</span></label>' +
       '<div class="conf-toolbar"><button type="button" class="btn btn-sm" data-action="conf-fmt" data-cmd="bold"><b>B</b></button><button type="button" class="btn btn-sm" data-action="conf-fmt" data-cmd="italic"><i>I</i></button><button type="button" class="btn btn-sm" data-action="conf-fmt" data-cmd="insertUnorderedList">• List</button></div>' +
       '<div class="conf-editor" id="conf-body" contenteditable="true">' + d.body + '</div>' +
-      '<div class="sub" style="margin-top:6px;">An <strong>Accept booking</strong> button is added under the "Accept" line, and your email signature goes at the end.</div></div>' +
+      '<div class="sub" style="margin-top:6px;">The <strong>[Accept booking button]</strong> line becomes the button, and your email signature goes at the end.</div></div>' +
+    '<details class="form-row conf-page-wrap"><summary><strong>Full confirmation</strong> <span class="sub" style="font-weight:500;">— shown on the booking page they accept on (click to review or edit)</span></summary>' +
+      '<div class="conf-editor" id="conf-page" contenteditable="true" style="margin-top:8px;">' + d.page + '</div></details>' +
     '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Send for acceptance</button></div>' +
     '</form>';
 }
@@ -8700,7 +8736,8 @@ document.addEventListener("submit", function(e){
     invokeEdgeFunction("send-placement-confirmation", {
       placementId: form.getAttribute("data-id"), party: pcParty,
       toName: fd.get("toName"), toEmail: fd.get("toEmail"), cc: fd.get("cc"), subject: fd.get("subject"),
-      bodyHtml: pcBody ? pcBody.innerHTML : ""
+      bodyHtml: pcBody ? pcBody.innerHTML : "",
+      pageHtml: document.getElementById("conf-page") ? document.getElementById("conf-page").innerHTML : ""
     }).then(function(r){
       if (!r.ok){ pcBtn.disabled = false; pcBtn.textContent = "Send for acceptance"; toast(r.error); return; }
       state.placementConfirmations.push(rowToPlacementConfirmation(r.data.confirmation));
