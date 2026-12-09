@@ -56,7 +56,7 @@ Deno.serve(async (req: Request) => {
   if (error) return json({ error: "Couldn't record your acceptance - please try again." }, 500);
   Object.assign(c, upd);
 
-  const who = c.party === "client" ? "Client" : "Doctor";
+  const who = c.party === "client" ? "Client" : c.party === "agency" ? "Split (partner agency)" : "Doctor";
   await admin.from("notes").insert({
     id: "note_conf_" + crypto.randomUUID().replace(/-/g, "").slice(0, 12), linked_type: "placement", linked_id: c.placement_id, note_type: "Update",
     text: `${who} confirmation ACCEPTED by ${name} (${c.to_email}) on ${sydney(now)}.`,

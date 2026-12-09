@@ -3444,6 +3444,63 @@ function confSnapshot(rows){
         '<td style="padding:4px 0;"><strong>' + (r[1] || '<span style="color:#B23B21;">[add details]</span>') + '</strong></td></tr>';
     }).join("") + '</table></td></tr></table>';
 }
+
+/* Split placements through a partner agency (e.g. Atmos Medical): the partner handles the client side,
+   TDN handles the doctor side, and the margin is shared. This confirmation goes to the partner agency. */
+function splitAgencyContact(p){
+  var key = String(p.splitAgencyName || "").toLowerCase().split(/\s+/)[0];
+  if (!key) return null;
+  var list = (state.contracts || []).filter(function(c){ return (c.name + " " + c.buyer).toLowerCase().indexOf(key) >= 0; });
+  return list[0] || null;
+}
+function confMoney(n){ return n === null || n === undefined || isNaN(n) ? "" : "$" + Number(n).toLocaleString("en-AU", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
+function confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, nl){
+  var agency = p.splitAgencyName || "Partner agency";
+  var a = state.settings.agency || {};
+  var tdnName = a.name || "The Doctor Network AUS Pty Ltd";
+  var tdnPct = revNum(p.tdnSplitPercent); if (tdnPct === null) tdnPct = 50;
+  var partnerPct = 100 - tdnPct;
+  var unit = p.rateType === "Hourly Rate" ? "per hour" : p.rateType === "Weekly Rate" ? "per week" : "per day";
+  var margin = placementMarginPerUnit(p), clientRate = placementClientRatePerUnit(p);
+  var marginTxt = margin !== null ? confMoney(margin) + " " + unit + " + GST" : "";
+  var splitTxt = tdnPct + "% " + tdnName.replace(/ Pty Ltd$/i, "") + " / " + partnerPct + "% " + agency;
+  var freq = placementInvoiceFrequency(p);
+  var freqTxt = freq === "Monthly" ? "at the end of each calendar month (or at the end of the placement if sooner)" :
+    freq === "End of placement" ? "at the end of the placement" : freq === "Weekly" ? "weekly" : freq === "Fortnightly" ? "fortnightly" : String(freq).toLowerCase();
+  var ct = splitAgencyContact(p);
+  var toName = (ct && ct.contactName) || "", toEmail = (ct && ct.contactEmail) || "";
+  var first = (toName || "").trim().split(/\s+/)[0] || "";
+  var subject = "Split placement confirmation - " + hospName + " - " + docTitle;
+  var body = '<p>Hi ' + escapeHtml(first || "there") + ',</p>' +
+    '<p>Please find below the booking details for ' + escapeHtml(docTitle) + ' at ' + escapeHtml(hospName) + ', placed through our partner arrangement. As agreed, ' + escapeHtml(agency) + ' manages the client side and The Doctor Network manages the doctor side, with the agency margin split ' + tdnPct + '/' + partnerPct + '.</p>' +
+    confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", escapeHtml(hospName)], ["Dates", confShortDates(p)],
+      ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([
+      ["Client charge rate", clientRate !== null ? escapeHtml(confMoney(clientRate) + " " + unit + " + GST") : ""],
+      ["Agency margin", marginTxt ? escapeHtml(marginTxt + ", split " + splitTxt) : ""],
+      ["Invoicing", escapeHtml("TDN invoices " + agency + " " + freqTxt)]])) +
+    '<p>The full split confirmation, including responsibilities, invoicing and payment terms, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
+    CONF_BUTTON_MARKER +
+    '<p>Any questions, just reply to this email.</p>' +
+    '<p>Kind regards,</p>';
+  var page =
+    confSection("Doctor", escapeHtml(docTitle)) +
+    confSection("Hospital (client)", hospText) +
+    confSection("Position", position) +
+    confSection("Dates", confDatesText(p)) +
+    confSection("Partner agencies", "<b>Client side:</b> " + escapeHtml(agency) + " manages all contact with the hospital, issues the client invoices and collects payment.<br>" +
+      "<b>Doctor side:</b> " + escapeHtml(tdnName) + (a.abn ? " (ABN " + escapeHtml(a.abn) + ")" : "") + " manages all contact with the doctor, including onboarding, credentialing and timesheets.") +
+    confSection("Doctor Rate", confRateSentence(p, rate, "")) +
+    (p.oncallNotes ? confSection("On-call & Call-back", nl(p.oncallNotes)) : "") +
+    confSection("Client Charge Rate", clientRate !== null ? escapeHtml(confMoney(clientRate) + " " + unit + " + GST, invoiced to the client by " + agency + ".") : "") +
+    confSection("Agency Margin & Split", marginTxt ? escapeHtml("Agency margin of " + marginTxt + ", split " + splitTxt + ". The split applies to the net agency margin (the amount received from the client less all direct placement costs), in line with our partner agreement.") : "") +
+    (p.travelNotes ? confSection("Travel", nl(p.travelNotes)) : "") +
+    (p.accommodationNotes ? confSection("Accommodation", nl(p.accommodationNotes)) : "") +
+    (p.vehicleNotes ? confSection("Vehicle", nl(p.vehicleNotes)) : "") +
+    confSection("Invoicing & Payment", escapeHtml("The Doctor Network will send " + agency + " the doctor's timesheets and a tax invoice for the doctor's wages (if applicable) plus " + tdnPct + "% of the agency margin " + freqTxt + ", with any approved travel, accommodation or vehicle costs on a separate invoice. " + agency + " invoices the client for the doctor's wages (if applicable) plus 100% of the margin, and pays The Doctor Network once the client has paid.")) +
+    confSection("Responsibilities", escapeHtml("The Doctor Network: all contact with the doctor; providing the doctor's credentialing documents before the start date; arranging travel and accommodation as agreed; collecting timesheets; and the doctor's engagement obligations where The Doctor Network engages the doctor. " + agency + ": all contact with the hospital; passing on any client requirements; client invoicing and collection.")) +
+    '<p>This confirmation is issued under our partner agreement with ' + escapeHtml(agency) + ', and its terms (including placement protection) apply. Any changes to this booking must be agreed in writing by both agencies.</p>';
+  return { subject: subject, body: body, page: page, toName: toName, toEmail: toEmail };
+}
 function placementConfirmationDraft(p, party){
   var doc = findDoctor(p.doctorId), hosp = findHospital(p.hospitalId);
   var docName = doc ? doc.name : "", hospName = hosp ? hosp.name : "";
@@ -3454,6 +3511,10 @@ function placementConfirmationDraft(p, party){
   var rate = confRateText(p);
   var nl = function(s){ return escapeHtml(s || "").replace(/\n/g, "<br>"); };
   var body, page, toName, toEmail;
+  if (party === "agency"){
+    var ag = confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, nl);
+    return { subject: ag.subject, body: ag.body, page: ag.page, toName: ag.toName, toEmail: ag.toEmail };
+  }
   if (party === "client"){
     toName = p.clientContactName || (hosp && (hosp.contactFirstName || hosp.contactName)) || "";
     toEmail = p.clientContactEmail || (hosp && hosp.contactEmail) || p.billingEmail || "";
@@ -3530,12 +3591,14 @@ function placementConfirmationsPanelHtml(p){
   };
   return '<div class="panel" style="margin-top:16px;"><h2>Booking confirmations</h2>' +
     '<p class="sub" style="margin:0 0 10px;">Emails with an Accept button. You\'ll review and edit each one before it goes.</p>' +
-    row("client", "Client") + row("doctor", "Doctor") + '</div>';
+    (p.bookingRoute === "Split - other agency invoices the client" ? "" : row("client", "Client")) +
+    (isSplitRoute(p) ? row("agency", "Partner agency" + (p.splitAgencyName ? " (" + escapeHtml(p.splitAgencyName) + ")" : "")) : "") +
+    row("doctor", "Doctor") + '</div>';
 }
 function placementConfirmationModalHtml(p, party){
   var d = placementConfirmationDraft(p, party);
   var prev = latestConfirmation(p.id, party);
-  return '<h2>' + (party === "client" ? "Client" : "Doctor") + ' booking confirmation</h2>' +
+  return '<h2>' + (party === "client" ? "Client booking confirmation" : party === "agency" ? "Split placement confirmation" + (p.splitAgencyName ? " – " + escapeHtml(p.splitAgencyName) : "") : "Doctor booking confirmation") + '</h2>' +
     '<form data-action="submit-placement-confirmation" data-id="' + p.id + '" data-party="' + party + '">' +
     (prev && prev.status !== "accepted" ? '<div class="note-box" style="margin-bottom:10px;">A confirmation was already sent ' + fmtDate(String(prev.sentAt).slice(0,10)) + '. Sending again creates a new Accept link; the old one still works.</div>' : '') +
     '<div class="two-col"><div class="form-row"><label>To (name)</label><input type="text" name="toName" value="' + escapeHtml(d.toName) + '" /></div>' +
@@ -8751,7 +8814,7 @@ document.addEventListener("submit", function(e){
       if (!r.ok){ pcBtn.disabled = false; pcBtn.textContent = "Send for acceptance"; toast(r.error); return; }
       state.placementConfirmations.push(rowToPlacementConfirmation(r.data.confirmation));
       closeModal();
-      toast((pcParty === "client" ? "Client" : "Doctor") + " confirmation sent to " + r.data.confirmation.to_email + ".");
+      toast((pcParty === "client" ? "Client" : pcParty === "agency" ? "Split" : "Doctor") + " confirmation sent to " + r.data.confirmation.to_email + ".");
       // pull in the "confirmation sent" note the server added
       sb.from("notes").select("*").eq("linked_type", "placement").eq("linked_id", r.data.confirmation.placement_id).then(function(nr){
         if (nr && nr.data){ var have = {}; state.notes.forEach(function(n){ have[n.id] = true; });
