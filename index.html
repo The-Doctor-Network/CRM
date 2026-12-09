@@ -3419,8 +3419,9 @@ var CONF_TOB_PARAGRAPH = "In accordance with our Terms of Business, the Locum Do
 // Day-rate wording: "inclusive of on-call" unless on-call / call-back is paid separately.
 function confRateSentence(p, rate, word){
   if (!rate) return "";
+  var none = /^\s*(not required|none|n\/?a|no on-?call)\b/i.test(p.oncallNotes || "");
   return "The doctor's " + (word ? word + " " : "") + "rate is " + escapeHtml(rate) + " + GST (If Applicable) per shift" +
-    (p.oncallNotes ? ". On-call and call-back are paid in addition, as set out below." : " inclusive of on-call (24-hour period)");
+    (none ? ". On-call is not required." : p.oncallNotes ? ". On-call and call-back are paid in addition, as set out below." : " inclusive of on-call (24-hour period)");
 }
 var CONF_BUTTON_MARKER = '<p>[Accept booking button]</p>';
 function confShortDate(iso){
@@ -7401,7 +7402,7 @@ function addPlacementModalHtml(existing, prefill){
       '<div class="form-row"><label>Agency fee (for client confirmation)</label><input type="text" name="agencyFeeText" value="'+escapeHtml(p.agencyFeeText)+'" placeholder="e.g. 15% - defaults to the margin %" /></div>'+
       '<div class="form-row"></div>'+
     '</div>'+
-    '<div class="form-row"><label>On-call &amp; call-back rates</label><textarea name="oncallNotes" rows="2" placeholder="Only if paid on top of the day rate, e.g. $10/hr while on call; $400/hr when called back">'+escapeHtml(p.oncallNotes)+'</textarea></div>'+
+    '<div class="form-row"><label>On-call &amp; call-back rates</label><textarea name="oncallNotes" rows="2" placeholder="If paid on top of the day rate (e.g. $10/hr on call; $400/hr call-back), or write: Not required">'+escapeHtml(p.oncallNotes)+'</textarea></div>'+
     '<div class="form-row"><label>Travel</label><textarea name="travelNotes" rows="2" placeholder="e.g. Return flights Perth - Port Macquarie booked by the hospital">'+escapeHtml(p.travelNotes)+'</textarea></div>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Vehicle (client confirmation)</label><textarea name="vehicleNotes" rows="2" placeholder="e.g. Hire car provided by hospital">'+escapeHtml(p.vehicleNotes)+'</textarea></div>'+
