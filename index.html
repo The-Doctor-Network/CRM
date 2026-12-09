@@ -3596,6 +3596,11 @@ function placementConfirmationsPanelHtml(p){
     (isSplitRoute(p) ? row("agency", "Partner agency" + (p.splitAgencyName ? " (" + escapeHtml(p.splitAgencyName) + ")" : "")) : "") +
     row("doctor", "Doctor") + '</div>';
 }
+// The placement's recruiter (falls back to the signed-in user) - CC'd on confirmations by default.
+function confRecruiterEmail(p){
+  var u = findCrmUser(p.recruiterUserId) || (currentUser ? findCrmUser(currentUser.id) : null);
+  return (u && u.sendFromEmail) || (state.mySettings && state.mySettings.sendFromEmail) || "";
+}
 function placementConfirmationModalHtml(p, party){
   var d = placementConfirmationDraft(p, party);
   var prev = latestConfirmation(p.id, party);
@@ -3604,7 +3609,7 @@ function placementConfirmationModalHtml(p, party){
     (prev && prev.status !== "accepted" ? '<div class="note-box" style="margin-bottom:10px;">A confirmation was already sent ' + fmtDate(String(prev.sentAt).slice(0,10)) + '. Sending again creates a new Accept link; the old one still works.</div>' : '') +
     '<div class="two-col"><div class="form-row"><label>To (name)</label><input type="text" name="toName" value="' + escapeHtml(d.toName) + '" /></div>' +
     '<div class="form-row"><label>To (email)</label><input type="email" name="toEmail" value="' + escapeHtml(d.toEmail) + '" required /></div></div>' +
-    '<div class="form-row"><label>CC (optional)</label><input type="text" name="cc" placeholder="Separate several with commas" /></div>' +
+    '<div class="form-row"><label>CC <span class="sub" style="font-weight:500;">— the placement\'s recruiter is copied in by default</span></label><input type="text" name="cc" value="' + escapeHtml(confRecruiterEmail(p)) + '" placeholder="Separate several with commas" /></div>' +
     '<div class="form-row"><label>Subject</label><input type="text" name="subject" value="' + escapeHtml(d.subject) + '" required /></div>' +
     '<div class="form-row"><label>Email <span class="sub" style="font-weight:500;">— edit anything; red [add details] lines are empty on the placement</span></label>' +
       '<div class="conf-toolbar"><button type="button" class="btn btn-sm" data-action="conf-fmt" data-cmd="bold"><b>B</b></button><button type="button" class="btn btn-sm" data-action="conf-fmt" data-cmd="italic"><i>I</i></button><button type="button" class="btn btn-sm" data-action="conf-fmt" data-cmd="insertUnorderedList">• List</button></div>' +
