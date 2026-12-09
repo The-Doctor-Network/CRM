@@ -3462,6 +3462,18 @@ function splitAgencyContact(p){
   return list[0] || null;
 }
 function confMoney(n){ return n === null || n === undefined || isNaN(n) ? "" : "$" + Number(n).toLocaleString("en-AU", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
+// How the doctor is paid, from the placement's payment model ("" if not set).
+function confPaymentText(p, party){
+  var doc = findDoctor(p.doctorId), hosp = findHospital(p.hospitalId);
+  var hn = hosp ? hosp.name : "the hospital";
+  var abn = doc && doc.abn ? doc.abn : "";
+  var who = party === "doctor" ? "You'll be paid" : "The doctor is paid";
+  var abnTxt = abn ? (party === "doctor" ? " via your ABN (" + abn + ")" : " via the doctor's ABN (" + abn + ")") : "";
+  if (p.paymentModel === "Hospital pays doctor directly") return who + " directly by " + hn + abnTxt + ".";
+  if (p.paymentModel === "PAYG via payroll provider") return who + " through our payroll provider (PAYG).";
+  if (p.paymentModel === "The Doctor Network pays doctor directly") return who + " by The Doctor Network" + abnTxt + ".";
+  return "";
+}
 function confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, nl){
   var agency = p.splitAgencyName || "Partner agency";
   var a = state.settings.agency || {};
@@ -3483,6 +3495,7 @@ function confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, n
     '<p>Please find below the booking details for ' + escapeHtml(docTitle) + ' at ' + escapeHtml(hospName) + ', placed through our partner arrangement. As agreed, ' + escapeHtml(agency) + ' manages the client side and The Doctor Network manages the doctor side, with the agency margin split ' + tdnPct + '/' + partnerPct + '.</p>' +
     confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
       ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([
+      ["Doctor payment", escapeHtml(confPaymentText(p, "agency"))],
       ["Client charge rate", clientRate !== null ? escapeHtml(confMoney(clientRate) + " " + unit + " + GST") : ""],
       ["Agency margin", marginTxt ? escapeHtml(marginTxt + ", split " + splitTxt) : ""],
       ["Invoicing", escapeHtml("TDN invoices " + agency + " " + freqTxt)]])) +
@@ -3499,12 +3512,13 @@ function confSplitAgencyDraft(p, docTitle, hospName, hospText, position, rate, n
       "<b>Doctor side:</b> " + escapeHtml(tdnName) + (a.abn ? " (ABN " + escapeHtml(a.abn) + ")" : "") + " manages all contact with the doctor, including onboarding, credentialing and timesheets.") +
     confSection("Doctor Rate", confRateSentence(p, rate, "")) +
     (p.oncallNotes ? confSection("On-call & Call-back", nl(p.oncallNotes)) : "") +
+    (confPaymentText(p, "agency") ? confSection("Doctor Payment", escapeHtml(confPaymentText(p, "agency"))) : "") +
     confSection("Client Charge Rate", clientRate !== null ? escapeHtml(confMoney(clientRate) + " " + unit + " + GST, invoiced to the client by " + agency + ".") : "") +
     confSection("Agency Margin & Split", marginTxt ? escapeHtml("Agency margin of " + marginTxt + ", split " + splitTxt + ". The split applies to the net agency margin (the amount received from the client less all direct placement costs), in line with our partner agreement.") : "") +
     (p.travelNotes ? confSection("Travel", nl(p.travelNotes)) : "") +
     (p.accommodationNotes ? confSection("Accommodation", nl(p.accommodationNotes)) : "") +
     (p.vehicleNotes ? confSection("Vehicle", nl(p.vehicleNotes)) : "") +
-    confSection("Invoicing & Payment", escapeHtml("The Doctor Network will send " + agency + " the doctor's timesheets and a tax invoice for the doctor's wages (if applicable) plus " + tdnPct + "% of the agency margin " + freqTxt + ", with any approved travel, accommodation or vehicle costs on a separate invoice. " + agency + " invoices the client for the doctor's wages (if applicable) plus 100% of the margin, and pays The Doctor Network once the client has paid.")) +
+    confSection("Invoicing & Payment", escapeHtml("The Doctor Network will send " + agency + " the doctor's timesheets and a tax invoice for " + (p.paymentModel === "Hospital pays doctor directly" ? "" : "the doctor's wages (if applicable) plus ") + tdnPct + "% of the agency margin " + freqTxt + ", with any approved travel, accommodation or vehicle costs on a separate invoice. " + agency + " invoices the client for " + (p.paymentModel === "Hospital pays doctor directly" ? "the agency margin" : "the doctor's wages (if applicable) plus 100% of the margin") + ", and pays The Doctor Network once the client has paid.")) +
     confSection("Responsibilities", escapeHtml("The Doctor Network: all contact with the doctor; providing the doctor's credentialing documents before the start date; arranging travel and accommodation as agreed; collecting timesheets; and the doctor's engagement obligations where The Doctor Network engages the doctor. " + agency + ": all contact with the hospital; passing on any client requirements; client invoicing and collection.")) +
     '<p>This confirmation is issued under our partner agreement with ' + escapeHtml(agency) + ', and its terms (including placement protection) apply. Any changes to this booking must be agreed in writing by both agencies.</p>';
   return { subject: subject, body: body, page: page, toName: toName, toEmail: toEmail };
@@ -3533,7 +3547,7 @@ function placementConfirmationDraft(p, party){
     body = '<p>Hi ' + escapeHtml(first || "there") + ',</p>' +
       '<p>Thanks so much for accepting ' + escapeHtml(docTitle || "the doctor") + ' for the ' + escapeHtml(hospName) + ' ' + (isPermPlacement(p) ? "role" : "locum") + '. Here\'s a quick snapshot of the booking:</p>' +
       confSnapshot([["Doctor", escapeHtml(docTitle)], ["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
-        ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([["Agency fee", feeTxt ? escapeHtml(feeTxt) + " of the doctor's remuneration" + escapeHtml(feeDay) : ""]])) +
+        ["Doctor rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat(confPaymentText(p, "client") ? [["Doctor payment", escapeHtml(confPaymentText(p, "client"))]] : []).concat([["Agency fee", feeTxt ? escapeHtml(feeTxt) + " of the doctor's remuneration" + escapeHtml(feeDay) : ""]])) +
       '<p>The full confirmation, including travel, accommodation, timesheets, invoicing and our terms, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
       CONF_BUTTON_MARKER +
       '<p>Any questions or changes, just reply to this email.</p>' +
@@ -3548,6 +3562,7 @@ function placementConfirmationDraft(p, party){
       confSection("Vehicle", nl(p.vehicleNotes)) +
       confSection("Doctor Rate", confRateSentence(p, rate, "")) +
       (p.oncallNotes ? confSection("On-call & Call-back", nl(p.oncallNotes)) : "") +
+      (confPaymentText(p, "client") ? confSection("Doctor Payment", escapeHtml(confPaymentText(p, "client") + (p.paymentModel === "Hospital pays doctor directly" ? " The Doctor Network invoices its agency fee separately." : ""))) : "") +
       confSection("Agency Fee", confAgencyFee(p) ? "Calculated at " + escapeHtml(confAgencyFee(p)) + " of the doctor's total remuneration." : "") +
       '<p>' + escapeHtml(CONF_TOB_PARAGRAPH) + '</p>' +
       '<p>If the Locum Doctor or Client wishes to make any changes to this document, they must notify us prior to commencement of the locum. The contents and format of this document are the intellectual property of ours and should not be forwarded to any persons or organisations not involved with the recruitment process.</p>' +
@@ -3558,7 +3573,7 @@ function placementConfirmationDraft(p, party){
     body = '<p>Hi ' + escapeHtml(dfirst || "there") + ',</p>' +
       '<p>Great news, your booking at ' + escapeHtml(hospName) + ' is confirmed! Here\'s a quick snapshot:</p>' +
       confSnapshot([["Role", position], ["Hospital", hospText], ["Dates", confShortDates(p)],
-        ["Your rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat([["Travel", nl(p.travelNotes)], ["Accommodation", nl(p.accommodationNotes)]])) +
+        ["Your rate", rate ? escapeHtml(rate) + " + GST (if applicable)" : ""]].concat(p.oncallNotes ? [["On-call", nl(p.oncallNotes)]] : []).concat(confPaymentText(p, "doctor") ? [["Payment", escapeHtml(confPaymentText(p, "doctor"))]] : []).concat([["Travel", nl(p.travelNotes)], ["Accommodation", nl(p.accommodationNotes)]])) +
       '<p>The full confirmation, including cancellation, insurance, payment, timesheets and travel expenses, is on the booking page. Please review and accept it there. It only takes a minute.</p>' +
       CONF_BUTTON_MARKER +
       '<p>Any questions, just reply to this email or give me a call.</p>' +
@@ -3576,7 +3591,7 @@ function placementConfirmationDraft(p, party){
       confSection("Cancellation", "All parties can cancel this agreement giving one weeks’ notice for engagements lasting less than three months and giving two weeks’ notice for engagements lasting three months or longer. This agreement can further be canceled with immediate effect on the grounds of serious misconduct. No penalties are payable under these cancellation circumstances.") +
       confSection("Insurance", "You are strongly encouraged to purchase professional indemnity insurance, public liability insurance, and workers compensation in addition to any level of insurance cover the hospital may provide. Please also consider purchasing contents insurance to cover your possessions while traveling.") +
       confSection("Other client appointments", escapeHtml(CONF_TOB_PARAGRAPH)) +
-      confSection("Payment", "As a locum doctor, you are either working as an independent contractor or you are on the payroll of the hospital or of our preferred payroll company. Unless we explicitly agreed otherwise, you are not on our payroll. If you work as an independent contractor (company), the hospital is not required to pay superannuation. Salary arrangements are not to be discussed with any other staff working at Australian health facilities; failure to adhere to this condition may result in ad-hoc cancellation of the locum engagement.") +
+      confSection("Payment", (confPaymentText(p, "doctor") ? "<b>" + escapeHtml(confPaymentText(p, "doctor")) + "</b><br>" : "") + "As a locum doctor, you are either working as an independent contractor or you are on the payroll of the hospital or of our preferred payroll company. Unless we explicitly agreed otherwise, you are not on our payroll. If you work as an independent contractor (company), the hospital is not required to pay superannuation. Salary arrangements are not to be discussed with any other staff working at Australian health facilities; failure to adhere to this condition may result in ad-hoc cancellation of the locum engagement.") +
       confSection("Provider Numbers", "You can use HPOS/PRODA to apply for new provider numbers which will be issued immediately. If you do not want to use this service, we will provide you with a provider number application and organise the lodgement for you.") +
       confSection("Timesheets", "Your timesheet request will be sent to you at the end of each week worked via email. The timesheet needs to show your work hours, break time, and daily/hourly rate. Please be aware that you are required by law to have an unpaid meal break per shift of at least 30 min.") +
       confSection("Travel Expenses", "It is your responsibility to keep receipts for any travel expenses you personally incur in relation to this locum engagement and to forward a legible photo or scan to us before the completion of the engagement. We will then initiate the appropriate refund based on the travel arrangements agreed on prior to the commencement of the engagement. If you decide to end your locum engagement before the booking end date, you agree to personally cover all travel expenses to us and/or the hospital that has incurred or will incur for the remainder of time until the booked end date. If you require a travel booking change or cancellation you agree to cover any additional costs resulting from such alterations (including costs of follow-up travel like car hire or train tickets). The new travel arrangements have to enable you to fulfill your locum engagement without any constraints.") +
