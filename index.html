@@ -3393,11 +3393,17 @@ function confRateText(p){
   return "$" + r.toLocaleString("en-AU", { minimumFractionDigits: r % 1 ? 2 : 0, maximumFractionDigits: 2 }) + " " + unit;
 }
 function confRateWord(p){ return p.rateType === "Hourly Rate" ? "hourly" : p.rateType === "Weekly Rate" ? "weekly" : "daily"; }
+// Used when the exact days aren't set yet, e.g. "3 days per week (days TBC)".
+function confDaysPerWeekText(p){
+  var n = revNum(p.daysPerWeek);
+  return n + " day" + (n === 1 ? "" : "s") + " per week (days TBC)";
+}
 function confDatesText(p){
   var s = p.startDate ? fmtLongDate(p.startDate) : "TBC";
   var out = p.endDate ? (s + " to " + fmtLongDate(p.endDate)) : (s + " (ongoing)");
   var extra = [];
   if ((p.daysOfWeek||[]).length) extra.push(p.daysOfWeek.join(", "));
+  else if (revNum(p.daysPerWeek)) extra.push(confDaysPerWeekText(p));
   if (p.startTime && p.endTime) extra.push(p.startTime + " - " + p.endTime);
   return out + (extra.length ? "<br>" + escapeHtml(extra.join(" · ")) : "");
 }
@@ -3434,6 +3440,7 @@ function confShortDates(p){
   var out = confShortDate(p.startDate) + (p.endDate ? " – " + confShortDate(p.endDate) : " (ongoing)");
   var extra = [];
   if ((p.daysOfWeek||[]).length) extra.push(p.daysOfWeek.length === 5 && p.daysOfWeek.join() === "Mon,Tue,Wed,Thu,Fri" ? "Mon–Fri" : p.daysOfWeek.join(", "));
+  else if (revNum(p.daysPerWeek)) extra.push(confDaysPerWeekText(p));
   if (p.startTime && p.endTime) extra.push(p.startTime + "–" + p.endTime);
   return escapeHtml(out) + (extra.length ? "<br>" + escapeHtml(extra.join(", ")) : "");
 }
