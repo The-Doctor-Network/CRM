@@ -50,6 +50,8 @@ Deno.serve(async (req: Request) => {
   const cc = emailList(b.cc).filter((e) => e !== to);
   const subject = String(b.subject || "").trim();
   const bodyHtml = sanitize(b.bodyHtml);
+  // Full confirmation shown on the booking page. Older CRM versions send only bodyHtml, which then serves as both.
+  const pageHtml = b.pageHtml && String(b.pageHtml).replace(/<[^>]+>/g, "").trim() ? sanitize(b.pageHtml) : bodyHtml;
   if (!placementId || !party) return json({ error: "Missing placement" }, 400);
   if (!to) return json({ error: "Please enter a valid email address to send to." }, 400);
   if (!subject || !bodyHtml.replace(/<[^>]+>/g, "").trim()) return json({ error: "The subject and email can't be empty." }, 400);
@@ -70,17 +72,21 @@ Deno.serve(async (req: Request) => {
 
   const { data: conf, error: insErr } = await admin.from("placement_confirmations").insert({
     placement_id: placementId, party, to_name: String(b.toName || "").trim() || null, to_email: to, cc: cc.join(", ") || null,
-    subject, body_html: bodyHtml, sent_by: userEmail, sent_by_user_id: userId
+    subject, body_html: pageHtml, sent_by: userEmail, sent_by_user_id: userId
   }).select("*").single();
   if (insErr || !conf) return json({ error: "Could not create the confirmation link." }, 500);
 
   const link = `${CONFIRM_PAGE}?token=${conf.token}`;
-  const button = `<p style="margin:16px 0;"><a href="${link}" style="display:inline-block;background:#2F5D46;color:#ffffff;text-decoration:none;font-weight:bold;padding:8px 18px;border-radius:999px;font-size:13px;">Accept booking</a></p>`;
-  // The Accept button goes straight after the "Please ... Accept ..." line if there is one, so the
-  // recipient sees it before the detail; otherwise at the end.
+  const button = `<p style="margin:16px 0;"><a href="${link}" style="display:inline-block;background:#2F5D46;color:#ffffff;text-decoration:none;font-weight:bold;padding:8px 18px;border-radius:999px;font-size:13px;">Review &amp; accept booking</a></p>`;
+  // The "[Accept booking button]" line becomes the button. Without it, the button goes straight after the
+  // first line mentioning "accept"; otherwise at the end.
   let html = bodyHtml;
-  const m = html.match(/<(p|div)[^>]*>[^<]*(?:<[^>]+>[^<]*)*?accept[\s\S]*?<\/\1>/i);
-  html = m && m.index !== undefined ? html.slice(0, m.index + m[0].length) + button + html.slice(m.index + m[0].length) : html + button;
+  const marker = /<(p|div)[^>]*>\s*\[Accept booking button\]\s*<\/\1>|\[Accept booking button\]/i;
+  if (marker.test(html)) html = html.replace(marker, button);
+  else {
+    const m = html.match(/<(p|div)[^>]*>[^<]*(?:<[^>]+>[^<]*)*?accept[\s\S]*?<\/\1>/i);
+    html = m && m.index !== undefined ? html.slice(0, m.index + m[0].length) + button + html.slice(m.index + m[0].length) : html + button;
+  }
   if (me?.email_signature_html) html += `<div style="margin-top:14px;">${me.email_signature_html}</div>`;
   html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1F2A24;">${html}</div>`;
 
