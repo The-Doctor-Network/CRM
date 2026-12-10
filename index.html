@@ -414,6 +414,10 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .ad-add:hover{color:var(--teal-700); border-color:var(--teal-600);}
 .ad-hint{font-size:12.5px; color:var(--ink-400); margin:-4px 0 14px;}
 .ad-section-head{display:flex; align-items:center; gap:10px; margin:22px 0 10px;}
+.ad-eng-tabs{display:inline-flex; background:var(--paper-100, #f3f4f6); border:1px solid var(--line); border-radius:12px; padding:4px; gap:4px; margin:0 0 14px;}
+.ad-eng-tab{border:0; background:transparent; padding:8px 18px; border-radius:9px; font:inherit; font-weight:600; font-size:14px; color:var(--ink-500, #555); cursor:pointer; display:flex; align-items:center; gap:8px;}
+.ad-eng-tab.on{background:#fff; color:var(--ink-900, #1d2433); box-shadow:0 1px 3px rgba(0,0,0,.08);}
+.ad-eng-tab .ad-count{font-size:12px; font-weight:600; opacity:.7;}
 .ad-section-head h2{font-size:18px; margin:0;}
 .ad-section-head .btn{margin-left:auto;}
 .ad-tag.tg-purple{background:#ECE4F7; color:#5B3E96;}
@@ -1109,7 +1113,7 @@ var uiFilters = {
   invoices: { invoiceNumber:"", type:"", candidate:"", hospital:"", status:"", sortDir:"desc", page:1 },
   folder: { q:"", sort:"contact" },
   revenue: { start:"", months:8, recruiter:"", sel:"" },
-  active: { view:"pipeline", q:"" },
+  active: { view:"pipeline", q:"", eng:"Locum" },
   selectedDoctors: {},
   selectedClients: {}
 };
@@ -3921,7 +3925,12 @@ function renderActiveDoctors(){
   ACTIVE_STATUSES.forEach(function(s){ byStatus[s].sort(function(x,y){ return dateKey(x) < dateKey(y) ? -1 : dateKey(x) > dateKey(y) ? 1 : 0; }); });
 
   var html = '<div class="page-head"><div><h1>Active Doctors</h1><div class="sub">'+state.activeDoctors.length+' doctor'+(state.activeDoctors.length===1?"":"s")+' you\'re actively working with</div></div>'+
-    '<button class="btn btn-primary" type="button" data-action="open-active-add">+ Add doctor</button></div>';
+    '<button class="btn btn-primary" type="button" data-action="open-active-add" data-engagement="'+(af.eng === "Permanent" ? "Permanent" : "Locum")+'">+ Add doctor</button></div>';
+  var curEng = af.eng === "Permanent" ? "Permanent" : "Locum";
+  var engCount = function(e){ return state.activeDoctors.filter(function(a){ return findDoctor(a.doctorId) && (a.engagement === "Permanent" ? "Permanent" : "Locum") === e; }).length; };
+  html += '<div class="ad-eng-tabs" role="tablist">'+["Locum","Permanent"].map(function(e){
+    return '<button type="button" role="tab" aria-selected="'+(curEng===e)+'" class="ad-eng-tab'+(curEng===e?" on":"")+'" data-action="active-eng" data-eng="'+e+'">'+e+' <span class="ad-count">'+engCount(e)+'</span></button>';
+  }).join("")+'</div>';
   html += '<div class="rev-controls">'+
     '<div class="ad-views">'+
       '<button type="button" class="ad-view'+(af.view==="pipeline"?" on":"")+'" data-action="active-view" data-view="pipeline">Pipeline</button>'+
@@ -3935,10 +3944,9 @@ function renderActiveDoctors(){
       '<button class="btn btn-primary" type="button" data-action="open-active-add">Add a doctor</button></div>';
   }
 
-  var ENG = [["Locum","Locum doctors"],["Permanent","Permanent doctors"]];
+  var ENG = [["Locum","Locum doctors"],["Permanent","Permanent doctors"]].filter(function(e){ return e[0] === curEng; });
   var engOf = function(a){ return a.engagement === "Permanent" ? "Permanent" : "Locum"; };
-  var secHead = function(e, label, n){ return '<div class="ad-section-head"><h2>'+label+'</h2><span class="ad-count">'+n+'</span>'+
-    '<button type="button" class="btn btn-sm" data-action="open-active-add" data-engagement="'+e+'">+ Add '+e.toLowerCase()+' doctor</button></div>'; };
+  var secHead = function(){ return ''; };
   if (af.view === "list"){
     ENG.forEach(function(eg){
     var rows = list.filter(function(a){ return engOf(a) === eg[0]; }).sort(function(x,y){ return ACTIVE_STATUSES.indexOf(x.status) - ACTIVE_STATUSES.indexOf(y.status) || (dateKey(x) < dateKey(y) ? -1 : 1); });
@@ -8124,6 +8132,7 @@ document.addEventListener("click", function(e){
     }
   }
   else if (action === "active-view"){ uiFilters.active.view = actEl.getAttribute("data-view"); render(); }
+  else if (action === "active-eng"){ uiFilters.active.eng = actEl.getAttribute("data-eng"); render(); }
   else if (action === "open-active-add"){
     openModal(activeAddModalHtml(actEl.getAttribute("data-status"), actEl.getAttribute("data-engagement")));
     var aaIn = document.getElementById("active-add-search"); if (aaIn) aaIn.focus();
