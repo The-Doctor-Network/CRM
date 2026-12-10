@@ -413,6 +413,9 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .ad-add{border:1px dashed var(--line); background:none; border-radius:10px; padding:8px; font:inherit; font-size:12.5px; color:var(--ink-400); cursor:pointer;}
 .ad-add:hover{color:var(--teal-700); border-color:var(--teal-600);}
 .ad-hint{font-size:12.5px; color:var(--ink-400); margin:-4px 0 14px;}
+.ad-section-head{display:flex; align-items:center; gap:10px; margin:22px 0 10px;}
+.ad-section-head h2{font-size:18px; margin:0;}
+.ad-section-head .btn{margin-left:auto;}
 .ad-tag.tg-purple{background:#ECE4F7; color:#5B3E96;}
 .ad-tag.tg-gold{background:#F6ECD4; color:#7A5A10;}
 .ad-tag.tg-green{background:#DDEEE3; color:#2C6A45;}
@@ -3780,12 +3783,14 @@ function rowToActiveDoctor(r){
     rate: r.rate === null || r.rate === undefined ? "" : String(r.rate), notes: r.notes || "",
     placementId: r.placement_id || "", addedBy: r.added_by || "", ownerUserId: r.owner_user_id || "",
     specialties: r.specialties || [], submissions: Array.isArray(r.submissions) ? r.submissions : [],
+    engagement: r.engagement === "Permanent" ? "Permanent" : "Locum", overseas: !!r.overseas,
     addedAt: r.added_at ? new Date(r.added_at).getTime() : Date.now(), updatedAt: r.updated_at ? new Date(r.updated_at).getTime() : Date.now() };
 }
 function activeDoctorToRow(a){
   return { id: a.id, doctor_id: a.doctorId, status: a.status, available_from: a.availableFrom || null, available_to: a.availableTo || null,
     location: a.location || null, rate: numOrNull(a.rate), notes: a.notes || null, placement_id: a.placementId || null,
     specialties: a.specialties || [], submissions: a.submissions || [],
+    engagement: a.engagement === "Permanent" ? "Permanent" : "Locum", overseas: !!a.overseas,
     added_by: a.addedBy || null, updated_at: new Date().toISOString() };
 }
 function activeEntryFor(doctorId){
@@ -3796,12 +3801,14 @@ function findActiveEntry(id){
   for (var i=0;i<state.activeDoctors.length;i++){ if (state.activeDoctors[i].id === id) return state.activeDoctors[i]; }
   return null;
 }
-function addActiveDoctor(doctorId, status){
+function addActiveDoctor(doctorId, status, engagement){
   var existing = activeEntryFor(doctorId);
   if (existing) return existing;
   var d = findDoctor(doctorId);
   var a = { id: uid("ad"), doctorId: doctorId, status: status || "New", availableFrom:"", availableTo:"",
-    location: d ? (locationOf(d) || "") : "", rate:"", notes:"", placementId:"", addedBy: getViewerName(), addedAt: Date.now(), updatedAt: Date.now() };
+    location: d ? (locationOf(d) || "") : "", rate:"", notes:"", placementId:"", addedBy: getViewerName(), addedAt: Date.now(), updatedAt: Date.now(),
+    engagement: engagement === "Permanent" ? "Permanent" : ((!engagement && d && (d.prefJobTypes||[]).length === 1 && d.prefJobTypes[0] === "Permanent") ? "Permanent" : "Locum"),
+    overseas: !!(d && d.region === "Other") };
   state.activeDoctors.push(a);
   sb.from("active_doctors").insert(activeDoctorToRow(a)).then(function(res){ if (res.error) sbRowError("insert active_doctors", res.error); });
   return a;
@@ -3890,7 +3897,7 @@ function activeCardHtml(a){
   return '<div class="ad-card" draggable="true" data-ad-id="'+a.id+'" data-action="open-active-edit" data-id="'+a.id+'">'+
     '<div class="ad-card-head"><div class="ad-name">'+escapeHtml(d.name)+'</div>'+
       '<button type="button" class="btn-icon" data-action="quick-view-doctor" data-id="'+d.id+'" title="Quick view" aria-label="Quick view '+escapeHtml(d.name)+'">&#128065;</button></div>'+
-    (tags ? '<div class="ad-tags">'+tags+'</div>' : '')+
+    (tags || a.overseas ? '<div class="ad-tags">'+(a.overseas ? '<span class="ad-tag tg-blue">Overseas</span>' : '')+tags+'</div>' : '')+
     (dates ? '<div class="ad-line">'+dates+'</div>' : '')+
     (a.location ? '<div class="ad-tags">'+locTagsHtml(a)+'</div>' : '')+
     ((a.submissions||[]).length ? '<div class="ad-subline"><span class="ad-sublabel">Submitted to</span><div class="ad-tags">'+submissionsTagsHtml(a, 4)+'</div></div>' : '')+
@@ -3928,33 +3935,50 @@ function renderActiveDoctors(){
       '<button class="btn btn-primary" type="button" data-action="open-active-add">Add a doctor</button></div>';
   }
 
+  var ENG = [["Locum","Locum doctors"],["Permanent","Permanent doctors"]];
+  var engOf = function(a){ return a.engagement === "Permanent" ? "Permanent" : "Locum"; };
+  var secHead = function(e, label, n){ return '<div class="ad-section-head"><h2>'+label+'</h2><span class="ad-count">'+n+'</span>'+
+    '<button type="button" class="btn btn-sm" data-action="open-active-add" data-engagement="'+e+'">+ Add '+e.toLowerCase()+' doctor</button></div>'; };
   if (af.view === "list"){
-    var rows = list.slice().sort(function(x,y){ return ACTIVE_STATUSES.indexOf(x.status) - ACTIVE_STATUSES.indexOf(y.status) || (dateKey(x) < dateKey(y) ? -1 : 1); });
+    ENG.forEach(function(eg){
+    var rows = list.filter(function(a){ return engOf(a) === eg[0]; }).sort(function(x,y){ return ACTIVE_STATUSES.indexOf(x.status) - ACTIVE_STATUSES.indexOf(y.status) || (dateKey(x) < dateKey(y) ? -1 : 1); });
+    html += secHead(eg[0], eg[1], rows.length);
+    if (!rows.length){ html += '<p class="ad-hint">No '+eg[0].toLowerCase()+' doctors yet.</p>'; return; }
     html += '<div class="table-wrap"><table><thead><tr><th class="checkcell"></th><th>Name</th><th>Status</th><th>Specialty</th><th>Available dates</th><th>Locations willing to work</th><th>Submitted to</th><th class="num">Rate</th><th>Notes</th></tr></thead><tbody>';
     rows.forEach(function(a){
       var d = findDoctor(a.doctorId);
       html += '<tr data-action="open-active-edit" data-id="'+a.id+'">'+
         '<td class="checkcell"><button type="button" class="btn-icon" data-action="quick-view-doctor" data-id="'+d.id+'" title="Quick view">&#128065;</button></td>'+
-        '<td class="name">'+escapeHtml(d.name)+'</td><td>'+activeStatusPill(a.status)+'</td><td><div class="ad-tags">'+(specTagsHtml(a)||"-")+'</div></td>'+
+        '<td class="name">'+escapeHtml(d.name)+(a.overseas?' <span class="ad-tag tg-blue">Overseas</span>':'')+'</td><td>'+activeStatusPill(a.status)+'</td><td><div class="ad-tags">'+(specTagsHtml(a)||"-")+'</div></td>'+
         '<td style="white-space:nowrap;">'+(activeDatesText(a)||"-")+'</td><td><div class="ad-tags">'+(locTagsHtml(a)||"-")+'</div></td><td><div class="ad-tags">'+(submissionsTagsHtml(a)||"-")+'</div></td><td class="num">'+(a.rate?fmtMoney0(revNum(a.rate)):"-")+'</td>'+
         '<td><div class="folder-last-note" style="max-width:320px;">'+escapeHtml(a.notes||"")+'</div></td></tr>';
     });
-    return html + '</tbody></table></div>';
+    html += '</tbody></table></div>';
+    });
+    return html;
   }
 
   html += '<p class="ad-hint">Drag a card to another column to change its status, or click it to edit dates, location, rate and notes. Doctors you place are added here automatically as Placed.</p>';
-  html += '<div class="ad-board">';
-  ACTIVE_STATUSES.forEach(function(s){
-    html += '<div class="ad-col" data-ad-status="'+s+'"><div class="ad-col-head">'+activeStatusPill(s)+'<span class="ad-count">'+byStatus[s].length+'</span></div>'+
-      '<div class="ad-col-body">'+byStatus[s].map(activeCardHtml).join("")+
-      '<button type="button" class="ad-add" data-action="open-active-add" data-status="'+s+'">+ Add doctor</button></div></div>';
+  ENG.forEach(function(eg){
+    var inEng = function(a){ return engOf(a) === eg[0]; };
+    var n = list.filter(inEng).length;
+    html += secHead(eg[0], eg[1], n);
+    html += '<div class="ad-board">';
+    ACTIVE_STATUSES.forEach(function(s){
+      var cards = byStatus[s].filter(inEng);
+      html += '<div class="ad-col" data-ad-status="'+s+'"><div class="ad-col-head">'+activeStatusPill(s)+'<span class="ad-count">'+cards.length+'</span></div>'+
+        '<div class="ad-col-body">'+cards.map(activeCardHtml).join("")+
+        '<button type="button" class="ad-add" data-action="open-active-add" data-status="'+s+'" data-engagement="'+eg[0]+'">+ Add doctor</button></div></div>';
+    });
+    html += '</div>';
   });
-  return html + '</div>';
+  return html;
 }
 
-function activeAddModalHtml(status){
+function activeAddModalHtml(status, engagement){
   return '<h2>Add to Active Doctors</h2>'+
-    '<div class="form-row"><label>Status</label><select id="active-add-status">'+ACTIVE_STATUSES.map(function(s){ return '<option'+(s===(status||"New")?" selected":"")+'>'+s+'</option>'; }).join("")+'</select></div>'+
+    '<div class="two-col"><div class="form-row"><label>Section</label><select id="active-add-engagement">'+["Locum","Permanent"].map(function(e){ return '<option'+(e===(engagement||"Locum")?" selected":"")+'>'+e+'</option>'; }).join("")+'</select></div>'+
+    '<div class="form-row"><label>Status</label><select id="active-add-status">'+ACTIVE_STATUSES.map(function(s){ return '<option'+(s===(status||"New")?" selected":"")+'>'+s+'</option>'; }).join("")+'</select></div></div>'+
     '<div class="form-row"><input type="text" id="active-add-search" placeholder="Type a name, email or mobile..." autocomplete="off" autofocus /></div>'+
     '<div id="active-add-results" class="folder-add-results">'+activeAddResultsHtml("")+'</div>'+
     '<div class="form-actions"><button type="button" class="btn btn-primary" data-action="close-modal">Done</button></div>';
@@ -3977,6 +4001,8 @@ function activeEditModalHtml(a){
     '<form data-action="submit-active-edit" data-id="'+a.id+'">'+
     '<div class="two-col"><div class="form-row"><label>Status</label><select name="status">'+ACTIVE_STATUSES.map(function(s){ return '<option'+(s===a.status?" selected":"")+'>'+s+'</option>'; }).join("")+'</select></div>'+
     '<div class="form-row"><label>Rate (per day)</label><input type="number" step="1" min="0" name="rate" value="'+escapeHtml(a.rate)+'" /></div></div>'+
+    '<div class="two-col"><div class="form-row"><label>Section</label><select name="engagement">'+["Locum","Permanent"].map(function(e){ return '<option'+(e===(a.engagement||"Locum")?" selected":"")+'>'+e+'</option>'; }).join("")+'</select></div>'+
+    '<div class="form-row"><label>&nbsp;</label><label class="ad-spec-opt"><input type="checkbox" name="overseas" value="1"'+(a.overseas?" checked":"")+' /> Overseas doctor</label></div></div>'+
     '<div class="two-col"><div class="form-row"><label>Available from</label><input type="date" name="availableFrom" value="'+escapeHtml(a.availableFrom)+'" /></div>'+
     '<div class="form-row"><label>Available to</label><input type="date" name="availableTo" value="'+escapeHtml(a.availableTo)+'" /></div></div>'+
     '<div class="form-row"><label>Specialty</label><div class="ad-spec-pick">'+ACTIVE_SPECIALTIES.concat((a.specialties||[]).filter(function(x){ return ACTIVE_SPECIALTIES.indexOf(x) < 0; })).map(function(sp){
@@ -8099,14 +8125,15 @@ document.addEventListener("click", function(e){
   }
   else if (action === "active-view"){ uiFilters.active.view = actEl.getAttribute("data-view"); render(); }
   else if (action === "open-active-add"){
-    openModal(activeAddModalHtml(actEl.getAttribute("data-status")));
+    openModal(activeAddModalHtml(actEl.getAttribute("data-status"), actEl.getAttribute("data-engagement")));
     var aaIn = document.getElementById("active-add-search"); if (aaIn) aaIn.focus();
   }
   else if (action === "active-add-doctor"){
     var aaSel = document.getElementById("active-add-status");
     var aaStatus = aaSel ? aaSel.value : (actEl.getAttribute("data-status") || "New");
+    var aaEngSel = document.getElementById("active-add-engagement");
     var aaDoc = findDoctor(actEl.getAttribute("data-doctor"));
-    addActiveDoctor(actEl.getAttribute("data-doctor"), aaStatus);
+    addActiveDoctor(actEl.getAttribute("data-doctor"), aaStatus, aaEngSel ? aaEngSel.value : "");
     var aaBox = document.getElementById("active-add-results"), aaSearch = document.getElementById("active-add-search");
     if (aaBox){ aaBox.innerHTML = activeAddResultsHtml(aaSearch ? aaSearch.value : ""); }
     if (aaDoc) toast(aaDoc.name + " added to Active Doctors (" + aaStatus + ").");
@@ -8904,6 +8931,7 @@ document.addEventListener("submit", function(e){
     closeModal(); toast(ctNew ? "Contract added." : "Saved."); render();
   } else if (action === "submit-active-edit"){
     updateActiveDoctor(form.getAttribute("data-id"), { status: fd.get("status") || "New", rate: fd.get("rate") || "", specialties: fd.getAll("specialties"),
+      engagement: fd.get("engagement") === "Permanent" ? "Permanent" : "Locum", overseas: !!fd.get("overseas"),
       availableFrom: fd.get("availableFrom") || "", availableTo: fd.get("availableTo") || "",
       location: (fd.get("location")||"").trim(), notes: (fd.get("notes")||"").trim() });
     closeModal(); toast("Saved."); render();
