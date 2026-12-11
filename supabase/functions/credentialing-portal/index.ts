@@ -1,6 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { SCHEMA, ALL_FIELDS, FORMS, FORMS_BASE, validate, buildPdfs } from "./forms.ts";
+import * as nsw from "./forms.ts";
+import * as pay from "./payment.ts";
+
+// Form sets: each pack's form_set picks one. Same interface in every module.
+const SETS: Record<string, any> = { [nsw.FORM_SET_ID]: nsw, [pay.FORM_SET_ID]: pay };
+const FORMS_BASE = nsw.FORMS_BASE;
 
 // Credentialing Platform - public JSON API behind thedoctornetwork.com.au/credentialing.
 // Same pattern as agreement-portal: the static page renders, this function holds the data.
@@ -64,9 +69,9 @@ function toBase64(bytes: Uint8Array){
 }
 
 // Only accept answers for fields the schema knows about, with sane sizes.
-const FIELD_IDS = new Set<string>(ALL_FIELDS.map((f: any) => f.id).concat(ALL_FIELDS.filter((f: any) => f.details).map((f: any) => f.id + "_details")));
-const READONLY = new Set<string>(ALL_FIELDS.filter((f: any) => f.readonly).map((f: any) => f.id));
-function cleanAnswers(raw: any){
+function cleanAnswers(S: any, raw: any){
+  const FIELD_IDS = new Set<string>(S.ALL_FIELDS.map((f: any) => f.id).concat(S.ALL_FIELDS.filter((f: any) => f.details).map((f: any) => f.id + "_details")));
+  const READONLY = new Set<string>(S.ALL_FIELDS.filter((f: any) => f.readonly).map((f: any) => f.id));
   const out: any = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [k, v] of Object.entries(raw)){
@@ -81,12 +86,12 @@ function cleanAnswers(raw: any){
   }
   return out;
 }
-function changedFrom(prefill: any, answers: any){
+function changedFrom(S: any, prefill: any, answers: any){
   const ch: string[] = [];
   for (const [k, v] of Object.entries(answers)){
     if (k in prefill && JSON.stringify(prefill[k]) !== JSON.stringify(v) && typeof v !== "boolean"){
-      const f = ALL_FIELDS.find((x: any) => x.id === k);
-      if (f && f.source) ch.push(k);
+      const f = S.ALL_FIELDS.find((x: any) => x.id === k);
+      if (f && (f.source || S === pay)) ch.push(k);
     }
   }
   return ch;
@@ -126,6 +131,9 @@ Deno.serve(async (req: Request) => {
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
   const { data: pack } = await admin.from("credentialing_packs").select("*").eq("token", token).maybeSingle();
   if (!pack) return json({ error: "This link is invalid or has been replaced. Please ask The Doctor Network for a new one." }, 404);
+  const S = SETS[pack.form_set];
+  if (!S) return json({ error: "This link isn't set up correctly. Please contact The Doctor Network." }, 500);
+  const { SCHEMA, ALL_FIELDS, FORMS, validate, buildPdfs, META } = S;
 
   // ---- access code ----
   if (pack.locked_at) return json({ error: "This link has been locked after too many incorrect codes. Please contact The Doctor Network to unlock it.", locked: true }, 423);
@@ -152,6 +160,7 @@ Deno.serve(async (req: Request) => {
     return json({
       status: pack.status, title: pack.title, client: pack.client, firstName,
       schema: SCHEMA, values: values(), prefill: pack.prefill || {},
+      intro: META.intro(FORMS.length), signIntro: META.signIntro, doneNote: META.doneNote,
       forms: FORMS.map((f) => ({ key: f.key, title: f.title, short: f.short, signedByDoctor: f.signedByDoctor })),
       submittedAt: pack.submitted_at, builtForms: Object.keys(pack.built_forms || {}),
     });
@@ -160,13 +169,13 @@ Deno.serve(async (req: Request) => {
   if (pack.status === "submitted") return json({ error: "These forms have already been signed and sent - thank you!", status: "submitted" }, 409);
 
   if (action === "save"){
-    const answers = { ...(pack.answers || {}), ...cleanAnswers(body.answers) };
-    await admin.from("credentialing_packs").update({ answers, last_saved_at: new Date().toISOString(), status: pack.status === "signing" ? "signing" : "in_progress", changed_fields: changedFrom(pack.prefill || {}, answers) }).eq("id", pack.id);
+    const answers = { ...(pack.answers || {}), ...cleanAnswers(S, body.answers) };
+    await admin.from("credentialing_packs").update({ answers, last_saved_at: new Date().toISOString(), status: pack.status === "signing" ? "signing" : "in_progress", changed_fields: changedFrom(S, pack.prefill || {}, answers) }).eq("id", pack.id);
     return json({ ok: true });
   }
 
   if (action === "sign"){
-    const answers = { ...(pack.answers || {}), ...cleanAnswers(body.answers) };
+    const answers = { ...(pack.answers || {}), ...cleanAnswers(S, body.answers) };
     const d = { ...(pack.prefill || {}), ...answers };
     const problems = validate(d);
     if (problems.length) return json({ error: "A few things still need your attention.", problems }, 422);
@@ -184,7 +193,7 @@ Deno.serve(async (req: Request) => {
     await admin.from("credentialing_packs").update({
       answers, status: "signing", signed_at: now.toISOString(), signed_date_label: sydneyDate(now), signed_ip: clientIp(req),
       signed_user_agent: (req.headers.get("user-agent") || "").slice(0, 400), typed_name: typedName, signature_storage_path: sigPath,
-      changed_fields: changedFrom(pack.prefill || {}, answers), built_forms: {}
+      changed_fields: changedFrom(S, pack.prefill || {}, answers), built_forms: {}
     }).eq("id", pack.id);
     return json({ ok: true, forms: FORMS.map((f) => f.key) });
   }
@@ -199,10 +208,10 @@ Deno.serve(async (req: Request) => {
       const { data: sigBlob, error: sErr } = await admin.storage.from("documents").download(pack.signature_storage_path);
       if (sErr || !sigBlob) throw sErr || new Error("signature missing");
       const d = { ...(pack.prefill || {}), ...(pack.answers || {}) };
-      const built = await buildPdfs({ d, signaturePng: new Uint8Array(await sigBlob.arrayBuffer()), signedDate: pack.signed_date_label, fetchForm, only: key });
+      const built = await buildPdfs({ d, signaturePng: new Uint8Array(await sigBlob.arrayBuffer()), signedDate: pack.signed_date_label, fetchForm, only: key, audit: { signedAtIso: pack.signed_at, ip: pack.signed_ip, packId: pack.id } });
       const f = built[0];
       const safeName = String(doc?.name || pack.typed_name || "Doctor").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "");
-      const fileName = `${pack.client || "NSW_Health"}_${def.short.replace(/[^A-Za-z0-9]+/g, "_")}_${safeName}_${pack.signed_at.slice(0, 10)}.pdf`.replace(/_+/g, "_");
+      const fileName = `${String(pack.client || "NSW_Health").replace(/[^A-Za-z0-9]+/g, "_")}_${def.short.replace(/[^A-Za-z0-9]+/g, "_")}_${safeName}_${pack.signed_at.slice(0, 10)}.pdf`.replace(/_+/g, "_");
       const docId = rid("doc_file_cred_");
       const storagePath = `doctor/${pack.doctor_id}/${docId}_${fileName}`;
       const up = await admin.storage.from("documents").upload(storagePath, f.bytes, { contentType: "application/pdf", upsert: false });
@@ -233,24 +242,21 @@ Deno.serve(async (req: Request) => {
     const d = { ...(pack.prefill || {}), ...(pack.answers || {}) };
     const changed: string[] = pack.changed_fields || [];
     const changedLabels = changed.map((k) => ALL_FIELDS.find((f: any) => f.id === k)?.label || k);
-    const flags: string[] = [];
-    if (d.tb_c1b === "Not sure") flags.push("Not sure of his visa-medical TB test result - follow up the panel clinic copy.");
-    if (d.tb_c1b === "Yes") flags.push("Says he had a negative visa-medical TB test - get a copy of the result.");
-    if (d.hepb_record === "Yes") flags.push("Has a Hep B record - get a copy.");
-    if (d.hepb_record === "No") flags.push("No Hep B record - Hep B declaration needs a trained assessor to sign Section B.");
-    if (d.tb_b2 === "Yes") flags.push("Has had a positive TB test - copies of results needed.");
-    ["tb_a1", "tb_a2", "tb_a3", "tb_a4", "tb_b1", "tb_b3", "tb_b4", "tb_c2"].forEach((k) => { if (d[k] === "Yes") flags.push(`Answered Yes to ${ALL_FIELDS.find((f: any) => f.id === k)?.label}`); });
-    for (let i = 2; i <= 11; i++) if (d["h" + i] === "Yes") flags.push(`Health Q${i}: Yes - ${d["h" + i + "_details"] || ""}`);
-    if (d.atp_restriction && d.atp_restriction !== "none") flags.push(`Authority to prescribe: ${d.atp_restriction === "restricted" ? "has restrictions" : "no authority"}`);
-    if (d.undertaking === "b") flags.push("Undertaking: declared a medical contraindication / Hep B non-responder - documentation needed.");
+    const flags: string[] = META.flags(d);
+    let crmNote = "";
+    if (META.crmUpdate){
+      const { error: uErr } = await admin.from("doctors").update(META.crmUpdate(d)).eq("id", pack.doctor_id);
+      crmNote = uErr ? " (Couldn't update their profile automatically - copy the details from the PDF.)" : " Their profile's ABN, GST and bank fields have been updated.";
+    }
 
-    const noteText = `Completed and e-signed the ${pack.title || "credentialing"} forms on the Credentialing Platform (${FORMS.length} PDFs saved to Documents).` +
-      (changedLabels.length ? ` Changed details we'd prefilled: ${changedLabels.join(", ")}.` : "") + (flags.length ? ` To follow up: ${flags.join(" ")}` : "");
+    const noteText = `Completed and e-signed ${pack.title || "their credentialing forms"} on the Credentialing Platform (${FORMS.length === 1 ? "signed PDF" : FORMS.length + " PDFs"} saved to Documents).` +
+      (changedLabels.length ? ` Changed details we'd prefilled: ${changedLabels.join(", ")}.` : "") + crmNote + (flags.length ? ` To follow up: ${flags.join(" ")}` : "");
     await admin.from("notes").insert({ id: rid("note_cred_"), linked_type: "doctor", linked_id: pack.doctor_id, note_type: "Update", text: noteText, date: now.toISOString(), created_by: "Credentialing Platform", created_at: now.toISOString() });
-    await admin.from("tasks").insert({ id: rid("task_cred_"), title: `Review ${doc?.name || "doctor"}'s signed ${pack.client || ""} credentialing forms and send to the client`.replace(/\s+/g, " "), due_date: now.toISOString().slice(0, 10), linked_type: "doctor", linked_id: pack.doctor_id });
+    await admin.from("tasks").insert({ id: rid("task_cred_"), title: (META.taskTitle ? META.taskTitle(doc?.name || "doctor", pack) : `Review ${doc?.name || "doctor"}'s signed ${pack.client || ""} credentialing forms and send to the client`).replace(/\s+/g, " "), due_date: now.toISOString().slice(0, 10), linked_type: "doctor", linked_id: pack.doctor_id });
 
     // attachments
     const atts: any[] = [];
+    if (META.emailAttachments){
     const { data: docs } = await admin.from("documents").select("id, name, storage_path").in("id", Object.values(built));
     for (const f of FORMS){
       const row = (docs || []).find((r: any) => r.id === built[f.key]);
@@ -258,25 +264,26 @@ Deno.serve(async (req: Request) => {
       const { data: blob } = await admin.storage.from("documents").download(row.storage_path);
       if (blob) atts.push({ key: f.key, filename: row.name, content: toBase64(new Uint8Array(await blob.arrayBuffer())) });
     }
+    }
     const list = FORMS.map((f) => `<li>${esc(f.title)}${f.signedByDoctor ? "" : " <em>(completed by NSW Health when they see your original ID)</em>"}</li>`).join("");
     await sendEmail(admin, {
       to: RECRUITER_EMAIL, linkedId: pack.doctor_id,
-      subject: `Signed: ${doc?.name || pack.typed_name} has completed the ${pack.client || ""} credentialing forms`.replace(/\s+/g, " "),
-      html: `<p>${esc(doc?.name || pack.typed_name)} signed the ${esc(pack.title || "")} credentialing forms on ${esc(sydneyLong(now))}. All ${FORMS.length} PDFs are attached and saved on their Documents tab.</p>` +
+      subject: `Signed: ${doc?.name || pack.typed_name} has completed ${pack.title || "their credentialing forms"}`.replace(/\s+/g, " "),
+      html: `<p>${esc(doc?.name || pack.typed_name)} signed ${esc(pack.title || "their credentialing forms")} on ${esc(sydneyLong(now))}. ${META.emailAttachments ? `All ${FORMS.length} PDFs are attached and saved` : `The signed PDF is saved`} on their Documents tab.${esc(crmNote)}</p>` +
         (changedLabels.length ? `<p><strong>Details they changed:</strong> ${esc(changedLabels.join(", "))}</p>` : "") +
         (flags.length ? `<p><strong>To follow up:</strong></p><ul>${flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : "") +
         `<p><a href="${CRM_BASE}#/doctors/${encodeURIComponent(pack.doctor_id)}">Open their profile</a></p>`,
-      attachments: atts.map(({ filename, content }) => ({ filename, content })),
+      attachments: atts.length ? atts.map(({ filename, content }) => ({ filename, content })) : undefined,
     });
     const to = d.email || doc?.email;
     if (to){
       await sendEmail(admin, {
         to, linkedId: pack.doctor_id, replyTo: RECRUITER_EMAIL,
-        subject: `Your signed ${pack.client || "NSW Health"} forms`,
-        html: `<p>Hi ${esc(firstName)},</p><p>Thanks for completing your forms. Your signed copies are attached for your records:</p><ul>${list}</ul>` +
-          `<p>One more step: NSW Health will need to see your <strong>original</strong> passport, driver licence and Medicare card in person for the police check. We'll let you know when and where.</p>` +
+        subject: META.emailAttachments ? `Your signed ${pack.client || "NSW Health"} forms` : "We've got your details - thanks!",
+        html: `<p>Hi ${esc(firstName)},</p><p>${META.doctorEmailIntro}</p>` + (META.emailAttachments ? `<ul>${list}</ul>` : "") +
+          (META.doctorEmailOutro ? `<p>${META.doctorEmailOutro}</p>` : "") +
           `<p>Any questions, just reply to this email.</p><p>The Doctor Network</p>`,
-        attachments: atts.filter((a) => FORMS.find((f) => f.key === a.key)?.signedByDoctor).map(({ filename, content }) => ({ filename, content })),
+        attachments: META.emailAttachments ? atts.filter((a) => FORMS.find((f) => f.key === a.key)?.signedByDoctor).map(({ filename, content }) => ({ filename, content })) : undefined,
       });
     }
     return json({ ok: true, submittedAt: now.toISOString(), emailedTo: to || null });

@@ -170,6 +170,32 @@ export const SCHEMA = [
 
 export const ALL_FIELDS: any[] = SCHEMA.flatMap((s: any) => s.groups.flatMap((g: any) => g.fields));
 
+export function checkField(_f: any, _v: unknown, _d: any): string | null { return null; }
+
+export const META = {
+  intro: (n: number) => `NSW Health needs ${n} forms for this role. We've already filled in everything we can from your documents. Check it, fill the gaps, answer the health questions, then sign once and we'll put your signature on every form. Your answers save as you go, so you can come back any time.`,
+  signIntro: "When you sign below, your signature and today's date are added to each of these forms:",
+  doneNote: "<b>One last thing:</b> NSW Health needs to see your <b>original</b> passport, driver licence and Medicare card in person for the police check. We'll let you know when and where.</p><p>If you said you'd send us anything (such as your visa medical TB result or Hep B vaccination record), just reply to our email with it.",
+  emailAttachments: true,
+  doctorEmailIntro: "Thanks for completing your forms. Your signed copies are attached for your records.",
+  doctorEmailOutro: "One more step: NSW Health will need to see your <strong>original</strong> passport, driver licence and Medicare card in person for the police check. We'll let you know when and where.",
+  flags: (d: any) => {
+    const flags: string[] = [];
+    const lab = (k: string) => ALL_FIELDS.find((f: any) => f.id === k)?.label;
+    if (d.tb_c1b === "Not sure") flags.push("Not sure of their visa-medical TB test result - follow up the panel clinic copy.");
+    if (d.tb_c1b === "Yes") flags.push("Says they had a negative visa-medical TB test - get a copy of the result.");
+    if (d.hepb_record === "Yes") flags.push("Has a Hep B record - get a copy.");
+    if (d.hepb_record === "No") flags.push("No Hep B record - Hep B declaration needs a trained assessor to sign Section B.");
+    if (d.tb_b2 === "Yes") flags.push("Has had a positive TB test - copies of results needed.");
+    ["tb_a1", "tb_a2", "tb_a3", "tb_a4", "tb_b1", "tb_b3", "tb_b4", "tb_c2"].forEach((k) => { if (d[k] === "Yes") flags.push(`Answered Yes to ${lab(k)}`); });
+    for (let i = 2; i <= 11; i++) if (d["h" + i] === "Yes") flags.push(`Health Q${i}: Yes - ${d["h" + i + "_details"] || ""}`);
+    if (d.atp_restriction && d.atp_restriction !== "none") flags.push(`Authority to prescribe: ${d.atp_restriction === "restricted" ? "has restrictions" : "no authority"}`);
+    if (d.undertaking === "b") flags.push("Undertaking: declared a medical contraindication / Hep B non-responder - documentation needed.");
+    return flags;
+  },
+  crmUpdate: null as null | ((d: any) => any),
+};
+
 function visible(f: any, d: any){ return !f.showIf || d[f.showIf.field] === f.showIf.equals; }
 
 /** Returns a list of human-readable problems; empty means ready to sign. */
@@ -268,7 +294,7 @@ function yesNo(form: PDFForm, name: string, v: unknown){
   else if (v === "No") radioPos(form, name, "second");
 }
 
-export type BuildInput = { d: any; signaturePng: Uint8Array; signedDate: string; fetchForm: (file: string) => Promise<Uint8Array>; only?: string };
+export type BuildInput = { d: any; signaturePng: Uint8Array; signedDate: string; fetchForm: (file: string) => Promise<Uint8Array>; only?: string; audit?: any };
 
 export async function buildPdfs(inp: BuildInput){
   const { d, signedDate } = inp;
