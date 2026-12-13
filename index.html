@@ -2773,9 +2773,11 @@ function deleteDoctorsBulk(ids){
   ids.forEach(function(id){ removeLinkedRecords("doctor", id); });
   sbDeleteMany("doctors", ids);
   ids.forEach(function(id){ sbDeleteLinked("notes","doctor",id); sbDeleteLinked("tasks","doctor",id); sbDeleteLinked("documents","doctor",id); });
-  sbDeleteWhereIn("placements", "doctor_id", ids);
-  sbDeleteWhereIn("timesheets", "doctor_id", ids);
-  sbDeleteWhereIn("invoices", "doctor_id", ids);
+  // Only doctors with no placements, invoices or submissions reach here (see confirm-bulk-delete).
+  state.compliance = (state.compliance||[]).filter(function(c){ return !idSet[c.doctorId]; });
+  state.consents = (state.consents||[]).filter(function(c){ return !idSet[c.doctorId]; });
+  sbDeleteWhereIn("doctor_compliance", "doctor_id", ids);
+  sbDeleteWhereIn("referral_consents", "doctor_id", ids);
 }
 function deleteClientsBulk(ids){
   var idSet = {}; ids.forEach(function(id){ idSet[id] = true; });
@@ -2790,8 +2792,8 @@ function confirmBulkDeleteModalHtml(kind, ids){
   var warning = "";
   if (kind === "doctor"){
     var idSet = {}; ids.forEach(function(id){ idSet[id] = true; });
-    var plCount = state.placements.filter(function(p){ return idSet[p.doctorId]; }).length;
-    if (plCount > 0) warning = "This will also delete "+plCount+" linked placement(s).";
+    var histCount = ids.filter(doctorHasHistory).length;
+    if (histCount > 0) warning = histCount + " of these have placements, invoices or submissions and will be skipped. Open each one and use Delete to anonymise them instead.";
   }
   return '<h2>Delete '+n+' '+label+(n===1?"":"s")+'?</h2>'+
     '<p>Are you sure you want to delete <strong>'+n+' '+label+(n===1?"":"s")+'</strong>? This cannot be undone.'+
@@ -5838,7 +5840,134 @@ function renderDoctorDetail(id, tab){
   return html;
 }
 
+/* ---------- Privacy & audit ---------- */
+// Changes to compliance, consent, documents and submissions are logged by the database itself.
+// Views, downloads and exports are logged from here.
+var auditViewSeen = {};
+function logAudit(action, entity, doctorId, label){
+  if (!sb || !currentUser || !doctorId) return;
+  sb.from("audit_log").insert({ action: action, entity: entity, doctor_id: doctorId, label: label || null }).then(function(r){ if (r.error) console.error("audit log failed", r.error); });
+}
+function logAuditView(entity, doctorId, label){
+  var key = entity + ":" + doctorId, now = Date.now();
+  if (auditViewSeen[key] && now - auditViewSeen[key] < 10 * 60 * 1000) return; // once per 10 minutes
+  auditViewSeen[key] = now; logAudit("view", entity, doctorId, label);
+}
+function logDocAccess(doc, how){ if (doc && doc.linkedType === "doctor") logAudit(how, "document", doc.linkedId, doc.name); }
+// Sensitive documents never appear in pick-lists outside the doctor's own Documents / Compliance tabs.
+var SENSITIVE_DOC_CATS = ["id_documents","work_rights_visa","criminal_history_check","wwcc","vaccination_evidence","references","medicare_restrictions","regulatory_investigations"];
+function isSensitiveDoc(doc){ return doc.linkedType === "doctor" && SENSITIVE_DOC_CATS.indexOf(doc.category) >= 0; }
+function doctorHasHistory(id){
+  return state.placements.some(function(p){ return p.doctorId === id; }) || state.timesheets.some(function(t){ return t.doctorId === id; }) ||
+    state.invoices.some(function(i){ return i.doctorId === id; }) || (state.jobSubmissions||[]).some(function(x){ return x.doctorId === id; }) ||
+    (state.activeDoctors||[]).some(function(a){ return a.doctorId === id && (a.submissions||[]).length; });
+}
+var AUDIT_FIELD_LABELS = { ref:"reference", issued_date:"date issued", expiry_date:"expiry date", verified_date:"date verified", conditions:"conditions / notations", ref_count:"number of references",
+  notes:"notes", document_id:"linked document", not_applicable:"not applicable", status:"status", revoked_at:"withdrawn", category:"category", name:"file name", override_reason:"override reason", submitted_at:"date submitted" };
+function auditText(a){
+  var ch = a.changes || {}, what = "";
+  var itemDef = COMPLIANCE_ITEMS.filter(function(x){ return x.key === a.label; })[0];
+  var fields = a.action === "change" ? Object.keys(ch).map(function(k){ return AUDIT_FIELD_LABELS[k] || k.replace(/_/g," "); }).join(", ") : "";
+  if (a.entity === "compliance") what = a.action === "view" ? "Viewed the compliance record" : ({create:"Added", change:"Changed", "delete":"Removed"}[a.action] || a.action) + " " + (itemDef ? itemDef.label : "a compliance item") + (fields ? " (" + fields + ")" : "");
+  else if (a.entity === "consent") what = ({create:"Recorded consent to refer", change: ch.revoked_at ? "Consent withdrawn" : "Changed consent to refer", "delete":"Removed consent to refer"}[a.action] || a.action) + (a.label ? " – " + a.label : "");
+  else if (a.entity === "document") what = ({view:"Opened", download:"Downloaded", create:"Uploaded", change:"Changed", "delete":"Deleted"}[a.action] || a.action) + " document" + (a.label ? ' "' + a.label + '"' : "") + (fields ? " (" + fields + ")" : "");
+  else if (a.entity === "documents") what = "Viewed the documents list";
+  else if (a.entity === "submission"){ var j = a.label ? findJob(a.label) : null;
+    what = ({create:"Submitted to", change:"Changed submission to", "delete":"Removed submission to"}[a.action] || a.action) + " " + (j ? j.title : "a job") + (fields ? " (" + fields + ")" : "") + (a.action === "create" && ch.override_reason ? ' – override: "' + ch.override_reason + '"' : ""); }
+  else if (a.action === "export") what = "Exported this doctor's data";
+  else if (a.action === "erase") what = a.label === "deleted" ? "Deleted all data" : "Anonymised personal details";
+  else what = a.action + " " + a.entity;
+  return what;
+}
+function auditPanelHtml(d){
+  var rows = state.auditCache && state.auditCache[d.id];
+  var html = '<div class="panel" style="margin-top:16px;"><div class="tender-subs-head" style="margin-top:0;"><h2 style="margin:0;">Audit log</h2>'+
+    '<button type="button" class="btn btn-sm" data-action="load-audit" data-id="'+d.id+'">'+(rows ? "Refresh" : "Show audit log")+'</button></div>'+
+    '<p class="tender-muted">Who viewed or changed this doctor\'s compliance, consent, documents and submissions. Entries can\'t be edited or deleted.</p>';
+  if (rows){
+    if (!rows.length) html += '<p>No entries yet.</p>';
+    else html += '<div class="table-wrap"><table><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>'+rows.map(function(a){
+        return '<tr><td class="mono" style="white-space:nowrap;">'+escapeHtml(fmtDateTime(new Date(a.at).getTime()))+'</td><td>'+escapeHtml(a.user_email || "System")+'</td><td>'+escapeHtml(auditText(a))+'</td></tr>'; }).join("")+'</tbody></table></div>'+
+      (rows.length >= 200 ? '<p class="tender-muted">Showing the latest 200 entries.</p>' : '');
+  }
+  return html + '</div>';
+}
+function privacyPanelHtml(d){
+  return '<div class="panel" style="margin-top:16px;"><h2>Privacy requests</h2>'+
+    '<p class="tender-muted">If this doctor asks for a copy of their data, or asks you to delete it.</p>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="btn" data-action="export-doctor-data" data-id="'+d.id+'">Export their data (.zip)</button>'+
+    '<button type="button" class="btn btn-danger" data-action="open-delete-doctor" data-id="'+d.id+'">Delete their data...</button></div></div>';
+}
+/* A tiny zip writer (no compression) so an export is one file: data.json + their documents. */
+var CRC_TABLE = null;
+function crc32(u8){
+  if (!CRC_TABLE){ CRC_TABLE = []; for (var n=0;n<256;n++){ var c=n; for (var k=0;k<8;k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC_TABLE[n] = c >>> 0; } }
+  var crc = 0xFFFFFFFF; for (var i=0;i<u8.length;i++) crc = CRC_TABLE[(crc ^ u8[i]) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+function makeZip(files){
+  var enc = new TextEncoder(), parts = [], central = [], offset = 0, cdSize = 0;
+  files.forEach(function(f){
+    var name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    var lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0,0x04034b50,true); lh.setUint16(4,20,true); lh.setUint16(6,0x0800,true); lh.setUint16(12,0x21,true);
+    lh.setUint32(14,crc,true); lh.setUint32(18,size,true); lh.setUint32(22,size,true); lh.setUint16(26,name.length,true);
+    parts.push(new Uint8Array(lh.buffer), name, f.data);
+    var ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0,0x02014b50,true); ch.setUint16(4,20,true); ch.setUint16(6,20,true); ch.setUint16(8,0x0800,true); ch.setUint16(14,0x21,true);
+    ch.setUint32(16,crc,true); ch.setUint32(20,size,true); ch.setUint32(24,size,true); ch.setUint16(28,name.length,true); ch.setUint32(42,offset,true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + size; cdSize += 46 + name.length;
+  });
+  var end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true); end.setUint16(8,files.length,true); end.setUint16(10,files.length,true); end.setUint32(12,cdSize,true); end.setUint32(16,offset,true);
+  return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]), { type: "application/zip" });
+}
+function exportDoctorData(id){
+  var d = findDoctor(id); if (!d) return;
+  toast("Preparing the export...");
+  sb.rpc("export_doctor_data", { p_doctor_id: id }).then(function(res){
+    if (res.error || !res.data){ toast("Couldn't export: " + (res.error ? res.error.message : "no data")); return; }
+    var enc = new TextEncoder(), data = res.data, docs = data.documents || [], used = {}, failed = [];
+    var files = [{ name: "data.json", data: enc.encode(JSON.stringify(data, null, 2)) }];
+    return Promise.all(docs.map(function(doc){
+      return sb.storage.from("documents").download(doc.storage_path).then(function(r){
+        if (r.error || !r.data){ failed.push(doc.name); return; }
+        return r.data.arrayBuffer().then(function(buf){
+          var nm = doc.name || "file"; if (used[nm]){ used[nm]++; nm = used[nm] + "-" + nm; } else used[nm] = 1;
+          files.push({ name: "documents/" + nm, data: new Uint8Array(buf) });
+        });
+      });
+    })).then(function(){
+      var readme = "Data export for " + d.name + "\r\nPrepared by The Doctor Network on " + todayISO() + "\r\n\r\n" +
+        "data.json holds every record we keep about this doctor: profile, notes, tasks, compliance, consent, submissions, placements, timesheets, invoices, agreements, emails sent and the audit log.\r\n" +
+        "The documents folder holds the " + (files.length - 1) + " file(s) we store for them." + (failed.length ? "\r\n\r\nThese files could not be included: " + failed.join(", ") : "") + "\r\n";
+      files.push({ name: "README.txt", data: enc.encode(readme) });
+      var a = document.createElement("a"); a.href = URL.createObjectURL(makeZip(files));
+      a.download = "TDN-data-export-" + d.name.replace(/[^A-Za-z0-9]+/g, "-") + "-" + todayISO() + ".zip";
+      document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      toast(failed.length ? "Export downloaded, but " + failed.length + " file(s) couldn't be included." : "Export downloaded.");
+    });
+  });
+}
+var eraseCtx = null;
+function eraseModalHtml(d, pv){
+  var h = pv.history || {}, bits = [];
+  [["placements","placement"],["invoices","invoice"],["timesheets","timesheet"],["submissions","submission"]].forEach(function(x){ if (+h[x[0]]) bits.push(h[x[0]] + " " + x[1] + (+h[x[0]] === 1 ? "" : "s")); });
+  var body = pv.has_history
+    ? '<div class="sub-check sub-amber"><b>Their personal details will be anonymised, not fully deleted.</b><br>This doctor has '+escapeHtml(bits.join(", "))+', which you need to keep for audit and tax.'+
+      '<ul><li><b>Removed:</b> name, contact details, date of birth, bank and ABN details, notes, tasks, emails, compliance records and documents.</li>'+
+      '<li><b>Kept:</b> placements, timesheets, invoices, submissions, consent records and their signed agreement, under the name "Removed doctor".</li></ul></div>'
+    : '<div class="sub-check sub-hard"><b>Everything about this doctor will be permanently deleted.</b><br>They have no placements, invoices or submissions, so nothing needs to be kept. Their profile, notes, tasks, emails, compliance records, consent and documents will all go.</div>';
+  return '<h2>Delete '+escapeHtml(d.name)+'\'s data?</h2>'+body+
+    '<p>This can\'t be undone. If they asked for a copy first, <a href="#" data-action="export-doctor-data" data-id="'+d.id+'">export their data</a> before you continue.</p>'+
+    '<form data-action="submit-erase-doctor" data-id="'+d.id+'">'+
+    '<div class="form-row"><label>Type their name to confirm: <b>'+escapeHtml(d.name)+'</b></label><input type="text" name="confirmName" autocomplete="off" required /></div>'+
+    '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-danger">'+(pv.has_history ? "Anonymise" : "Delete everything")+'</button></div></form>';
+}
+
 function renderDoctorComplianceTab(d){
+  logAuditView("compliance", d.id, "Compliance record");
   var dc = doctorCompliance(d.id);
   var html = '<div class="panel"><div class="tender-head"><h2>Compliance</h2>'+ragDotHtml(d.id, true)+'</div>'+
     '<p class="tender-muted">Green = everything current. Amber = something expires within 30 days. Red = expired, missing or incomplete. Tick "Not applicable" for anything that doesn\'t apply to this doctor.</p>'+
@@ -5874,6 +6003,7 @@ function renderDoctorComplianceTab(d){
         '<td>'+(c.revokedAt ? '' : '<button type="button" class="btn btn-sm" data-action="revoke-consent" data-id="'+c.id+'">Withdraw</button>')+'</td></tr>';
     }).join("")+'</tbody></table></div>';
   html += '</div>';
+  html += auditPanelHtml(d) + privacyPanelHtml(d);
   return html;
 }
 function cmpEditModalHtml(doctorId, key){
@@ -6120,6 +6250,7 @@ function credentialDocRowHtml(doc){
   '</div>';
 }
 function renderDoctorCredentialingTab(d){
+  logAuditView("documents", d.id, "Documents list");
   var captured = 0, expiredCount = 0, expiringCount = 0;
   var sectionsHtml = CREDENTIALING_SECTIONS.map(function(sec){
     var rowsHtml = sec.items.map(function(item){
@@ -7620,7 +7751,7 @@ function lastSentAtForInvoice(id){
 function attachableDocumentsForInvoice(inv){
   var byId = {};
   documentsFor("placement", inv.placementId).forEach(function(d){ byId[d.id] = d; });
-  documentsFor("doctor", inv.doctorId).forEach(function(d){ byId[d.id] = d; });
+  documentsFor("doctor", inv.doctorId).forEach(function(d){ if (!isSensitiveDoc(d)) byId[d.id] = d; });
   documentsFor("hospital", inv.hospitalId).forEach(function(d){ byId[d.id] = d; });
   return Object.keys(byId).map(function(id){ return byId[id]; }).sort(function(a,b){ return b.uploadedAt - a.uploadedAt; });
 }
@@ -8523,15 +8654,22 @@ document.addEventListener("click", function(e){
     var delDocId = actEl.getAttribute("data-id");
     var docDel = findDoctor(delDocId);
     if (!docDel) return;
-    var docPlacementCount = state.placements.filter(function(p){ return p.doctorId === delDocId; }).length;
-    var docWarn = docPlacementCount > 0 ? ("This doctor has "+docPlacementCount+" placement(s) linked - those will be deleted too.") : "";
-    openModal(confirmDeleteModalHtml("doctor", delDocId, docDel.name, docWarn));
+    sb.rpc("erase_doctor_preview", { p_doctor_id: delDocId }).then(function(res){
+      if (res.error || !res.data){ toast("Couldn't check this doctor's history: " + (res.error ? res.error.message : "try again")); return; }
+      eraseCtx = { id: delDocId, preview: res.data, email: docDel.email || "" };
+      openModal(eraseModalHtml(docDel, res.data));
+    });
   }
-  else if (action === "confirm-delete-doctor"){
-    var confDocId = actEl.getAttribute("data-id");
-    deleteDoctor(confDocId);
-    closeModal(); persist(); nav("#/doctors");
+  else if (action === "export-doctor-data"){ exportDoctorData(actEl.getAttribute("data-id")); }
+  else if (action === "erase-done"){ window.location.hash = "#/doctors"; window.location.reload(); }
+  else if (action === "load-audit"){
+    var laId = actEl.getAttribute("data-id");
+    sb.from("audit_log").select("*").eq("doctor_id", laId).order("at", { ascending: false }).limit(200).then(function(res){
+      if (res.error){ toast("Couldn't load the audit log: " + res.error.message); return; }
+      state.auditCache = state.auditCache || {}; state.auditCache[laId] = res.data || []; render();
+    });
   }
+  else if (action === "confirm-delete-doctor"){ closeModal(); } // replaced by the anonymise / delete flow (submit-erase-doctor)
   else if (action === "open-delete-hospital"){
     var delHospId = actEl.getAttribute("data-id");
     var hospDel = findHospital(delHospId);
@@ -8851,6 +8989,7 @@ document.addEventListener("click", function(e){
   else if (action === "open-contract-doc"){
     var ocd = null; state.documents.forEach(function(d){ if (d.id === actEl.getAttribute("data-id")) ocd = d; });
     if (!ocd) return;
+    logDocAccess(ocd, "view");
     var ocWin = window.open("", "_blank");
     sb.storage.from("documents").createSignedUrl(ocd.storagePath, 300).then(function(res){
       if (res.error || !res.data){ if (ocWin) ocWin.close(); toast("Couldn't open the document - check your connection and try again."); return; }
@@ -9051,6 +9190,7 @@ document.addEventListener("click", function(e){
     var docD = null;
     for (var di=0; di<state.documents.length; di++){ if (state.documents[di].id === actEl.getAttribute("data-id")){ docD = state.documents[di]; break; } }
     if (!docD) return;
+    logDocAccess(docD, "download");
     sb.storage.from("documents").createSignedUrl(docD.storagePath, 60, { download: docD.name }).then(function(res){
       if (res.error || !res.data){ toast("Could not download this file right now - check your connection and try again."); return; }
       window.open(res.data.signedUrl, "_blank");
@@ -9060,6 +9200,7 @@ document.addEventListener("click", function(e){
     var docV = null;
     for (var vi=0; vi<state.documents.length; vi++){ if (state.documents[vi].id === actEl.getAttribute("data-id")){ docV = state.documents[vi]; break; } }
     if (!docV) return;
+    logDocAccess(docV, "view");
     sb.storage.from("documents").createSignedUrl(docV.storagePath, 120).then(function(res){
       if (res.error || !res.data){ toast("Could not open this file right now - check your connection and try again."); return; }
       openModal('<h2>'+escapeHtml(docV.name)+'</h2><img src="'+res.data.signedUrl+'" alt="'+escapeHtml(docV.name)+'" style="max-width:100%;border-radius:8px;display:block;" /><div class="form-actions"><button type="button" class="btn" data-action="close-modal">Close</button></div>', "xl");
@@ -9108,9 +9249,12 @@ document.addEventListener("click", function(e){
       uiFilters.selectedClients = {};
       closeModal(); persist(); nav("#/clients");
     } else {
-      deleteDoctorsBulk(cbdIds);
+      var cbdKeep = cbdIds.filter(doctorHasHistory);
+      cbdIds = cbdIds.filter(function(id){ return !doctorHasHistory(id); });
+      if (cbdIds.length) deleteDoctorsBulk(cbdIds);
       uiFilters.selectedDoctors = {};
       closeModal(); persist(); nav("#/doctors");
+      if (cbdKeep.length){ toast(cbdIds.length + " deleted. " + cbdKeep.length + " skipped because they have placements, invoices or submissions: open each one and use Delete to anonymise them."); return; }
     }
     toast(cbdIds.length + " " + (cbdKind==="client"?"client":"doctor") + (cbdIds.length===1?"":"s") + " deleted.");
   }
@@ -9583,6 +9727,27 @@ document.addEventListener("submit", function(e){
     if (!fd.get("hospitalId")){ toast("Please pick a hospital from the search results."); return; }
     updateJob(form.getAttribute("data-id"), Object.assign({ title:fd.get("title"), hospitalId:fd.get("hospitalId"), specialty:fd.get("specialty"), subSpecialty:fd.get("subSpecialty"), jobType:fd.get("jobType"), description:fd.get("description"), startDate:fd.get("startDate"), endDate:fd.get("endDate"), city:fd.get("city"), region:fd.get("region"), status:fd.get("status"), recruiter:fd.get("recruiter"), recruiterUserId:fd.get("recruiterUserId"), rate:fd.get("rate"), dateOpened:fd.get("dateOpened") }, tenderFieldsFromForm(fd)));
     closeModal(); persist();
+  } else if (action === "submit-erase-doctor"){
+    var erId = form.getAttribute("data-id"), erDoc = findDoctor(erId);
+    if (!erDoc || !eraseCtx || eraseCtx.id !== erId) return;
+    var erName = (fd.get("confirmName")||"").trim();
+    if (erName.toLowerCase() !== erDoc.name.trim().toLowerCase()){ toast("The name doesn't match. Type it exactly as shown."); return; }
+    var erBtn = form.querySelector('button[type="submit"]'); if (erBtn){ erBtn.disabled = true; erBtn.textContent = "Working..."; }
+    var erPaths = eraseCtx.preview.paths || [], erEmail = eraseCtx.email;
+    var erFail = function(msg){ toast(msg); if (erBtn){ erBtn.disabled = false; erBtn.textContent = "Try again"; } };
+    (erPaths.length ? sb.storage.from("documents").remove(erPaths) : Promise.resolve({})).then(function(r0){
+      if (r0 && r0.error){ erFail("Couldn't remove their files: " + r0.error.message + ". Nothing else was changed."); return; }
+      return sb.rpc("erase_doctor", { p_doctor_id: erId, p_confirm_name: erName }).then(function(res){
+        if (res.error || !res.data){ erFail("Couldn't finish: " + (res.error ? res.error.message : "try again")); return; }
+        var anon = res.data.mode === "anonymised";
+        eraseCtx = null;
+        openModal('<h2>'+(anon ? "Personal details anonymised" : "Doctor deleted")+'</h2>'+
+          '<p>'+(anon ? 'Their profile now shows as <b>Removed doctor '+escapeHtml(res.data.reference)+'</b>. Their placements, invoices, timesheets and submissions were kept.' : 'Everything held about this doctor has been deleted.')+
+          ' The audit log keeps a record that this was done, by whom and when.</p>'+
+          (erEmail ? '<div class="sub-check sub-amber"><b>One manual step:</b> remove <b>'+escapeHtml(erEmail)+'</b> from your Resend mailing lists so they get no more mailouts (or ask Claude to do it).</div>' : '')+
+          '<div class="form-actions"><button type="button" class="btn btn-primary" data-action="erase-done">Done</button></div>');
+      });
+    });
   } else if (action === "submit-cmp"){
     var cmDoc = form.getAttribute("data-doctor"), cmKey = form.getAttribute("data-item");
     var cm = complianceItem(cmDoc, cmKey);
