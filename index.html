@@ -413,6 +413,18 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .ad-add{border:1px dashed var(--line); background:none; border-radius:10px; padding:8px; font:inherit; font-size:12.5px; color:var(--ink-400); cursor:pointer;}
 .ad-add:hover{color:var(--teal-700); border-color:var(--teal-600);}
 .ad-hint{font-size:12.5px; color:var(--ink-400); margin:-4px 0 14px;}
+.tender-fs{border:1px solid var(--line); border-radius:10px; padding:10px 14px 4px; margin:6px 0 14px;}
+.tender-fs legend{font-weight:700; font-size:13px; padding:0 6px;}
+.tender-check{display:flex; gap:8px; align-items:flex-start; font-weight:400 !important; margin:4px 0 10px; font-size:13.5px;}
+.tender-check input{margin-top:3px;}
+.tender-head{display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;}
+.tender-head h2{margin:0;}
+.tender-pill{background:#E4F1EA; color:#1F6B45;}
+.tender-muted{color:var(--ink-400); font-size:12.5px; font-weight:400;}
+.tender-subs-head{display:flex; align-items:center; justify-content:space-between; margin:16px 0 8px;}
+.tender-subs-head h3{margin:0; font-size:15px;}
+.tender-actions{display:flex; gap:8px; align-items:center; flex-wrap:wrap;}
+.tender-actions select{max-width:280px;}
 .ad-section-head{display:flex; align-items:center; gap:10px; margin:22px 0 10px;}
 .ad-eng-tabs{display:inline-flex; background:var(--paper-100, #f3f4f6); border:1px solid var(--line); border-radius:12px; padding:4px; gap:4px; margin:0 0 14px;}
 .ad-eng-tab{border:0; background:transparent; padding:8px 18px; border-radius:9px; font:inherit; font-weight:600; font-size:14px; color:var(--ink-500, #555); cursor:pointer; display:flex; align-items:center; gap:8px;}
@@ -1998,7 +2010,10 @@ function jobToRow(j){
     city: j.city||null, region: j.region||null, status: j.status||null, recruiter: j.recruiter||null,
     recruiter_user_id: j.recruiterUserId||null, rate: j.rate||null,
     source: j.source||null, source_ref: j.sourceRef||null,
-    date_opened: strOrNull(j.dateOpened), created_at: new Date(j.createdAt||Date.now()).toISOString()
+    date_opened: strOrNull(j.dateOpened), created_at: new Date(j.createdAt||Date.now()).toISOString(),
+    grade: j.grade||null, client_order: !!j.clientOrder, date_received: strOrNull(j.dateReceived),
+    date_acknowledged: strOrNull(j.dateAcknowledged), date_closed: strOrNull(j.dateClosed), outcome: j.outcome||null,
+    client_contact_id: j.clientContactId||null
   };
 }
 function rowToJob(r){
@@ -2009,9 +2024,55 @@ function rowToJob(r){
     city: r.city||"", region: r.region||"", status: r.status||"Open", recruiter: r.recruiter||"",
     recruiterUserId: r.recruiter_user_id||"", rate: r.rate||"",
     source: r.source||"", sourceRef: r.source_ref||"",
-    dateOpened: r.date_opened||"", createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now()
+    dateOpened: r.date_opened||"", createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+    grade: r.grade||"", clientOrder: !!r.client_order, dateReceived: r.date_received||"", dateAcknowledged: r.date_acknowledged||"",
+    dateClosed: r.date_closed||"", outcome: r.outcome||"", clientContactId: r.client_contact_id||""
   };
 }
+/* ---------- Tender tracking: job submissions + per-job KPIs ---------- */
+var JOB_LEVELS = ["Consultant","Registrar","CMO","Junior (RMO / intern)"];
+var JOB_OUTCOMES = ["Filled","Not filled","Cancelled by client"];
+var SUBMISSION_STATUSES = ["Submitted","Interview","Offered","Placed","Unsuccessful","Withdrawn"];
+function rowToJobSub(r){
+  return { id: r.id, jobId: r.job_id, doctorId: r.doctor_id, submittedAt: r.submitted_at||"", status: r.status||"Submitted",
+    notes: r.notes||"", complianceStatus: r.compliance_status||"", overrideReason: r.override_reason||"",
+    backfilledFrom: r.backfilled_from||"", submittedBy: r.submitted_by||"" };
+}
+function jobSubToRow(x){
+  return { id: x.id, job_id: x.jobId, doctor_id: x.doctorId, submitted_at: x.submittedAt||todayISO(), status: x.status||"Submitted",
+    notes: x.notes||null, compliance_status: x.complianceStatus||null, override_reason: x.overrideReason||null,
+    backfilled_from: x.backfilledFrom||null, submitted_by: x.submittedBy||null, updated_at: new Date().toISOString() };
+}
+function subsForJob(jobId){
+  return (state.jobSubmissions||[]).filter(function(x){ return x.jobId === jobId; })
+    .sort(function(a,b){ return (a.submittedAt||"") < (b.submittedAt||"") ? -1 : 1; });
+}
+function addJobSubmission(data){
+  var x = { id: uid("sub"), jobId: data.jobId, doctorId: data.doctorId, submittedAt: data.submittedAt || todayISO(),
+    status: data.status || "Submitted", notes: data.notes || "", complianceStatus: data.complianceStatus || "",
+    overrideReason: data.overrideReason || "", backfilledFrom: data.backfilledFrom || "", submittedBy: getViewerName() };
+  state.jobSubmissions = state.jobSubmissions || [];
+  state.jobSubmissions.push(x);
+  sbInsert("job_submissions", jobSubToRow(x));
+  return x;
+}
+function daysBetweenISO(a, b){
+  if (!a || !b) return null;
+  return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 86400000);
+}
+// The numbers a tender asks for, per job. "Received" falls back to date opened.
+function jobKpis(j){
+  var subs = subsForJob(j.id);
+  var received = j.dateReceived || j.dateOpened || "";
+  var first = subs.length ? subs[0].submittedAt : "";
+  return {
+    received: received, firstSubmission: first, submissions: subs.length,
+    daysToAcknowledge: daysBetweenISO(received, j.dateAcknowledged),
+    daysToFirstSubmission: daysBetweenISO(received, first),
+    daysToFill: j.outcome === "Filled" ? daysBetweenISO(received, j.dateClosed) : null
+  };
+}
+function daysText(n){ return n === null || n === undefined ? "-" : (n + (n === 1 ? " day" : " days")); }
 function placementToRow(p){
   return {
     id: p.id, doctor_id: p.doctorId||null, hospital_id: p.hospitalId||null, job_id: p.jobId||null,
@@ -2235,7 +2296,7 @@ function initAuth(){
     } else if (!currentUser){
       dataLoaded = false;
       state.doctors = []; state.hospitals = []; state.clients = []; state.notes = []; state.tasks = [];
-      state.jobs = []; state.placements = []; state.timesheets = []; state.invoices = []; state.emailTemplates = [];
+      state.jobs = []; state.jobSubmissions = []; state.placements = []; state.timesheets = []; state.invoices = []; state.emailTemplates = [];
       state.sentEmails = []; state.mySettings = { displayName:"", sendFromEmail:"", signatureHtml:"" }; state.jobInterests = []; state.documents = [];
       state.campaigns = []; state.campaignRecipients = []; state.candidateAgreements = []; state.clientSurveys = []; state.folders = []; state.folderMembers = []; state.activeDoctors = []; state.placementConfirmations = [];
       invalidateRecruitersCache();
@@ -2286,7 +2347,7 @@ function loadInitialData(){
     // Jobs: everything still live (Open / On Hold), plus anything created in the last 12 months.
     // Old filled/closed jobs stay in the database but aren't downloaded at login, so the CRM
     // stays quick to open as the emailed-jobs feed adds hundreds of roles over time.
-    sbFetchAll("jobs", function(q){ return q.or("status.in.(Open,On Hold),created_at.gte." + jobsLoadCutoffISO()); }),
+    sbFetchAll("jobs", function(q){ return q.or("status.in.(Open,On Hold),client_order.eq.true,created_at.gte." + jobsLoadCutoffISO()); }),
     sbFetchAll("placements"),
     sbFetchAll("timesheets"),
     sbFetchAll("invoices"),
@@ -2305,7 +2366,8 @@ function loadInitialData(){
     sbFetchAll("active_doctors"),
     sbFetchAll("placement_confirmations"),
     sbFetchAll("contracts"),
-    sbFetchAll("market_coverage")
+    sbFetchAll("market_coverage"),
+    sbFetchAll("job_submissions")
   ]).then(function(results){
     state.doctors = (results[0]||[]).map(rowToDoctor);
     state.hospitals = (results[1]||[]).map(rowToHospital);
@@ -2341,6 +2403,7 @@ function loadInitialData(){
     state.placementConfirmations = (results[22]||[]).map(rowToPlacementConfirmation);
     state.contracts = (results[23]||[]).map(rowToContract);
     state.coverage = (results[24]||[]).map(rowToCoverage);
+    state.jobSubmissions = (results[25]||[]).map(rowToJobSub);
     maybeCreateStorageCheckTask();
     maybeCreateAnnualSurveyTask();
     sweepDocumentExpiries();
@@ -2631,8 +2694,11 @@ function addJob(data){
     startDate: data.startDate, endDate: data.endDate,
     city: data.city, region: data.region, status: data.status || "Open", recruiter: data.recruiter,
     recruiterUserId: data.recruiterUserId, rate: data.rate,
-    dateOpened: data.dateOpened || todayISO(), createdAt: Date.now()
+    dateOpened: data.dateOpened || todayISO(), createdAt: Date.now(),
+    grade: data.grade || "", clientOrder: !!data.clientOrder, dateReceived: data.dateReceived || "",
+    dateAcknowledged: data.dateAcknowledged || "", dateClosed: data.dateClosed || "", outcome: data.outcome || ""
   };
+  if (j.outcome) applyOutcome(j);
   state.jobs.push(j);
   sbInsert("jobs", jobToRow(j));
   return j;
@@ -2644,7 +2710,22 @@ function updateJob(id, data){
   j.startDate=data.startDate; j.endDate=data.endDate;
   j.city=data.city; j.region=data.region; j.status=data.status; j.recruiter=data.recruiter; j.dateOpened=data.dateOpened;
   j.recruiterUserId=data.recruiterUserId; j.rate=data.rate;
+  if (data.tender){
+    j.grade = data.grade || ""; j.clientOrder = !!data.clientOrder; j.dateReceived = data.dateReceived || "";
+    j.dateAcknowledged = data.dateAcknowledged || ""; j.dateClosed = data.dateClosed || ""; j.outcome = data.outcome || "";
+    applyOutcome(j);
+  }
   sbUpdate("jobs", id, jobToRow(j));
+}
+// Recording an outcome closes the job (and stamps today's date if no close date was given).
+function applyOutcome(j){
+  if (!j.outcome) return;
+  if (!j.dateClosed) j.dateClosed = todayISO();
+  j.status = j.outcome === "Filled" ? "Filled" : (j.outcome === "Cancelled by client" ? "Cancelled" : "Closed");
+}
+function tenderFieldsFromForm(fd){
+  return { tender: true, grade: fd.get("grade") || "", clientOrder: !!fd.get("clientOrder"), dateReceived: fd.get("dateReceived") || "",
+    dateAcknowledged: fd.get("dateAcknowledged") || "", dateClosed: fd.get("dateClosed") || "", outcome: fd.get("outcome") || "" };
 }
 var PLACEMENT_FIELD_KEYS = [
   "jobTitle","placementTitle","candidateSource","jobReference",
@@ -6494,7 +6575,8 @@ function renderJobsList(){
   var openCount = state.jobs.filter(function(j){ return j.status === "Open"; }).length;
   var emailCount = state.jobs.filter(function(j){ return j.status === "Open" && j.source === "Email alert"; }).length;
   var html = '<div class="page-head"><div><h1>Jobs</h1><div class="sub">'+openCount+' open'+(emailCount ? ' ('+emailCount+' from email alerts)' : '')+' &middot; '+state.jobs.length+' loaded</div></div>'+
-    '<button class="btn btn-primary" data-action="open-add-job" type="button">+ New job</button></div>';
+    '<div style="display:flex;gap:8px;">'+((backfillPlacements().length + backfillAdSubs().length) ? '<a class="btn" href="#/tender-backfill">Tender back-fill ('+(backfillPlacements().length + backfillAdSubs().length)+' to link)</a>' : '')+
+    '<button class="btn btn-primary" data-action="open-add-job" type="button">+ New job</button></div></div>';
 
   if (state.jobs.length === 0){
     html += '<div class="empty"><h3>No jobs yet</h3><p>Open job orders will show up here.</p><button class="btn btn-primary" data-action="open-add-job" type="button">Add a job</button></div>';
@@ -6510,7 +6592,7 @@ function renderJobsList(){
       (!f.specialty || (j.specialty||"").toLowerCase().indexOf(f.specialty.toLowerCase())>=0) &&
       (!f.location || loc.indexOf(f.location.toLowerCase())>=0) &&
       (f.status === "all" || j.status === f.status) &&
-      (f.source === "all" || (f.source === "email" ? j.source === "Email alert" : j.source !== "Email alert")) &&
+      (f.source === "all" || (f.source === "client" ? j.clientOrder : (f.source === "email" ? j.source === "Email alert" : j.source !== "Email alert"))) &&
       (!f.recruiter || (j.recruiter||"").toLowerCase().indexOf(f.recruiter.toLowerCase())>=0);
   }).sort(function(a,b){
     var da = a.dateOpened||"", db = b.dateOpened||"";
@@ -6528,6 +6610,7 @@ function renderJobsList(){
     '<button type="button" data-source="all" class="'+(f.source==="all"?"active":"")+'">All sources</button>'+
     '<button type="button" data-source="crm" class="'+(f.source==="crm"?"active":"")+'">Added in CRM</button>'+
     '<button type="button" data-source="email" class="'+(f.source==="email"?"active":"")+'">From email alerts</button>'+
+    '<button type="button" data-source="client" class="'+(f.source==="client"?"active":"")+'">Client orders</button>'+
   '</div>';
   if (f.status !== "Open" && f.status !== "On Hold"){
     html += '<div style="font-size:12px;color:var(--ink-400);margin:-6px 0 12px;">Filled, closed and cancelled jobs from the last 12 months are shown. Older ones are kept but not loaded, to keep the CRM fast.</div>';
@@ -6552,7 +6635,8 @@ function renderJobsList(){
   } else {
     shown.forEach(function(j){
       var hosp = findHospital(j.hospitalId);
-      var srcTag = j.source === "Email alert" ? ' <span class="stage-pill" style="background:var(--amber-100);color:var(--amber-600);font-size:10.5px;" title="Came in through the agency job-alert feed'+(j.sourceRef ? " ("+escapeHtml(j.sourceRef)+")" : "")+'">Email alert</span>' : '';
+      var coTag = j.clientOrder ? ' <span class="stage-pill tender-pill" style="font-size:10.5px;">Client order</span>' : '';
+      var srcTag = coTag + (j.source === "Email alert" ? ' <span class="stage-pill" style="background:var(--amber-100);color:var(--amber-600);font-size:10.5px;" title="Came in through the agency job-alert feed'+(j.sourceRef ? " ("+escapeHtml(j.sourceRef)+")" : "")+'">Email alert</span>' : '');
       html += '<tr data-action="open-job" data-id="'+j.id+'">'+
         '<td class="name">'+escapeHtml(j.title)+srcTag+'</td>'+
         '<td>'+(hosp ? escapeHtml(hosp.name) : '-')+'</td>'+
@@ -6622,6 +6706,8 @@ function renderJobDetail(id){
   }
   html += '</div></div>';
 
+  html += jobTenderPanelHtml(j);
+
   var interests = interestsForJob(j.id);
   if (interests.length){
     html += '<div class="panel" style="margin-top:16px;"><h2>Doctors interested (via job radar)</h2>'+
@@ -6638,6 +6724,114 @@ function renderJobDetail(id){
   }
 
   return html;
+}
+
+function jobTenderPanelHtml(j){
+  var k = jobKpis(j), subs = subsForJob(j.id);
+  var kv = function(label, val){ return '<div class="field-item"><label>'+label+'</label><div class="val">'+val+'</div></div>'; };
+  var html = '<div class="panel" style="margin-top:16px;"><div class="tender-head"><h2>Tender tracking</h2>'+
+    (j.clientOrder ? '<span class="stage-pill tender-pill">Client order</span>' : '<span class="tender-muted">Not marked as a client order, so it isn\'t counted in tender KPIs. Tick "Client order" under Edit.</span>')+'</div>'+
+    '<div class="field-grid">'+
+      kv("Level", escapeHtml(j.grade||"-"))+
+      kv("Date received", k.received ? fmtDate(k.received) : "-")+
+      kv("Date acknowledged", j.dateAcknowledged ? fmtDate(j.dateAcknowledged)+' <span class="tender-muted">('+daysText(k.daysToAcknowledge)+')</span>' : "-")+
+      kv("First submission", k.firstSubmission ? fmtDate(k.firstSubmission)+' <span class="tender-muted">('+daysText(k.daysToFirstSubmission)+')</span>' : "-")+
+      kv("Candidates submitted", String(k.submissions))+
+      kv("Outcome", escapeHtml(j.outcome || "Still open")+(j.dateClosed ? ' <span class="tender-muted">('+fmtDate(j.dateClosed)+(k.daysToFill!==null ? ", "+daysText(k.daysToFill)+" to fill" : "")+')</span>' : ""))+
+    '</div>'+
+    '<div class="tender-subs-head"><h3>Submissions</h3><button type="button" class="btn btn-sm" data-action="open-add-job-sub" data-id="'+j.id+'">+ Record submission</button></div>';
+  if (!subs.length){
+    html += '<p class="tender-muted">No doctors submitted to this job yet.</p>';
+  } else {
+    html += '<div class="table-wrap"><table><thead><tr><th>Doctor</th><th>Submitted</th><th>Status</th><th>Notes</th><th></th></tr></thead><tbody>'+
+      subs.map(function(x){
+        var d = findDoctor(x.doctorId);
+        return '<tr><td>'+(d ? '<a href="#/doctors/'+d.id+'">'+escapeHtml(d.name)+'</a>' : '-')+'</td>'+
+          '<td class="mono">'+fmtDate(x.submittedAt)+'</td>'+
+          '<td><select class="stage-select" data-action="change-job-sub-status" data-id="'+x.id+'">'+SUBMISSION_STATUSES.map(function(s){ return '<option'+(s===x.status?" selected":"")+'>'+s+'</option>'; }).join("")+'</select></td>'+
+          '<td>'+escapeHtml(x.notes||"")+(x.backfilledFrom?' <span class="tender-muted">(back-filled)</span>':'')+'</td>'+
+          '<td><button type="button" class="btn btn-sm" data-action="remove-job-sub" data-id="'+x.id+'">Remove</button></td></tr>';
+      }).join("")+'</tbody></table></div>';
+  }
+  return html + '</div>';
+}
+function addJobSubModalHtml(jobId){
+  return '<h2>Record submission</h2><form data-action="submit-add-job-sub" data-job="'+jobId+'">'+
+    '<div class="form-row"><label>Doctor</label>'+comboPickerHtml("doctor","doctorId","","","Type to search doctors...",true)+'</div>'+
+    '<div class="two-col"><div class="form-row"><label>Date submitted</label><input type="date" name="submittedAt" value="'+todayISO()+'" required /></div>'+
+    '<div class="form-row"><label>Status</label><select name="status">'+SUBMISSION_STATUSES.map(function(s){ return '<option>'+s+'</option>'; }).join("")+'</select></div></div>'+
+    '<div class="form-row"><label>Notes</label><input type="text" name="notes" placeholder="Optional" /></div>'+
+    '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>'+
+  '</form>';
+}
+
+/* ---------- Tender back-fill: link existing placements and Active Doctor submissions to client orders ---------- */
+function clientOrderJobs(){ return state.jobs.filter(function(j){ return j.clientOrder; }); }
+function backfillPlacements(){
+  return state.placements.filter(function(p){ var j = findJob(p.jobId); return !(j && j.clientOrder); });
+}
+function backfillAdSubs(){
+  var out = [];
+  (state.activeDoctors||[]).forEach(function(a){
+    (a.submissions||[]).forEach(function(s, i){
+      var done = (state.jobSubmissions||[]).some(function(x){
+        if (x.doctorId !== a.doctorId) return false;
+        if (x.backfilledFrom === "active:" + a.id + ":" + i) return true;
+        var j = findJob(x.jobId); return !!(j && s.hospitalId && j.hospitalId === s.hospitalId && x.submittedAt === s.date);
+      });
+      if (!done) out.push({ ad: a, sub: s, idx: i });
+    });
+  });
+  return out;
+}
+function jobPickerOptions(hospitalId){
+  var jobs = clientOrderJobs().slice().sort(function(a,b){ return (a.hospitalId===hospitalId?0:1) - (b.hospitalId===hospitalId?0:1); });
+  return '<option value="">Link to an existing client order...</option>'+jobs.map(function(j){
+    var h = findHospital(j.hospitalId);
+    return '<option value="'+j.id+'">'+escapeHtml(j.title + (h ? " – " + h.name : "") + (j.dateReceived ? " (" + fmtDate(j.dateReceived) + ")" : ""))+'</option>';
+  }).join("");
+}
+function renderTenderBackfill(){
+  var pls = backfillPlacements(), subs = backfillAdSubs();
+  var html = '<div class="page-head"><div><h1>Tender back-fill</h1><div class="sub">Link your existing placements and submissions to client orders, so the KPIs don\'t start from zero.</div></div>'+
+    '<a class="btn" href="#/jobs">Back to Jobs</a></div>';
+  html += '<div class="panel"><h2>1. Placements ('+pls.length+' to link)</h2>'+
+    '<p class="tender-muted">"Create client order" makes a new job from the placement, marks it Filled, and records the doctor as Placed. Then check the dates it asks you for.</p>';
+  if (!pls.length) html += '<p>All placements are linked to a client order.</p>';
+  else html += '<div class="table-wrap"><table><thead><tr><th>Doctor</th><th>Client</th><th>Placement</th><th>Start</th><th></th></tr></thead><tbody>'+pls.map(function(p){
+      var d = findDoctor(p.doctorId), h = findHospital(p.hospitalId);
+      return '<tr><td>'+escapeHtml(d?d.name:"-")+'</td><td>'+escapeHtml(h?h.name:"-")+'</td><td>'+escapeHtml(p.jobTitle||p.placementTitle||"-")+'</td><td class="mono">'+fmtDate(p.startDate)+'</td>'+
+        '<td class="tender-actions"><button type="button" class="btn btn-sm btn-primary" data-action="backfill-placement-new" data-id="'+p.id+'">Create client order</button>'+
+        '<select data-action="backfill-placement-link" data-id="'+p.id+'">'+jobPickerOptions(p.hospitalId)+'</select></td></tr>';
+    }).join("")+'</tbody></table></div>';
+  html += '</div>';
+  html += '<div class="panel" style="margin-top:16px;"><h2>2. Active Doctors submissions ('+subs.length+' to link)</h2>'+
+    '<p class="tender-muted">Each of these was recorded on an Active Doctor\'s card. Link it to the client order it was for, or create one.</p>';
+  if (!subs.length) html += '<p>All Active Doctors submissions are linked.</p>';
+  else html += '<div class="table-wrap"><table><thead><tr><th>Doctor</th><th>Submitted to</th><th>Date</th><th></th></tr></thead><tbody>'+subs.map(function(r){
+      var d = findDoctor(r.ad.doctorId), h = r.sub.hospitalId ? findHospital(r.sub.hospitalId) : null;
+      var key = r.ad.id + ":" + r.idx;
+      return '<tr><td>'+escapeHtml(d?d.name:"-")+'</td><td>'+escapeHtml(h ? h.name : (r.sub.name||"-"))+'</td><td class="mono">'+fmtDate(r.sub.date)+'</td>'+
+        '<td class="tender-actions"><button type="button" class="btn btn-sm btn-primary" data-action="backfill-sub-new" data-key="'+key+'">Create client order</button>'+
+        '<select data-action="backfill-sub-link" data-key="'+key+'">'+jobPickerOptions(r.sub.hospitalId)+'</select></td></tr>';
+    }).join("")+'</tbody></table></div>';
+  html += '</div>';
+  return html;
+}
+function backfillSubByKey(key){
+  var parts = key.split(":"), adId = parts[0], idx = +parts[1];
+  var a = (state.activeDoctors||[]).filter(function(x){ return x.id === adId; })[0];
+  return a ? { ad: a, sub: a.submissions[idx], idx: idx } : null;
+}
+function linkPlacementToJob(p, j){
+  p.jobId = j.id; sbUpdate("placements", p.id, { job_id: j.id });
+  if (!subsForJob(j.id).some(function(x){ return x.doctorId === p.doctorId; })){
+    addJobSubmission({ jobId: j.id, doctorId: p.doctorId, submittedAt: p.createdAt ? new Date(p.createdAt).toISOString().slice(0,10) : todayISO(), status: "Placed", backfilledFrom: "placement:" + p.id, notes: "Back-filled from placement" });
+  } else subsForJob(j.id).forEach(function(x){ if (x.doctorId === p.doctorId && x.status !== "Placed"){ x.status = "Placed"; sbUpdate("job_submissions", x.id, { status: "Placed" }); } });
+  if (!j.outcome){ j.outcome = "Filled"; if (!j.dateClosed) j.dateClosed = p.createdAt ? new Date(p.createdAt).toISOString().slice(0,10) : todayISO(); applyOutcome(j); sbUpdate("jobs", j.id, jobToRow(j)); }
+}
+function linkAdSubToJob(r, j){
+  addJobSubmission({ jobId: j.id, doctorId: r.ad.doctorId, submittedAt: r.sub.date || todayISO(), status: "Submitted", backfilledFrom: "active:" + r.ad.id + ":" + r.idx, notes: "Back-filled from Active Doctors" });
 }
 
 /* ---------- Placements master list ---------- */
@@ -7540,6 +7734,18 @@ function addJobModalHtml(existing, prefillHospitalId){
     '</div>'+
     '<div class="form-row"><label>Rate</label><input type="text" name="rate" value="'+escapeHtml(j.rate||"")+'" placeholder="e.g. $2,800 per day, $140 per hour, Rate TBC" /></div>'+
     '<div class="form-row"><label>Description</label><textarea name="description" rows="3" placeholder="Shown to doctors on their job radar link">'+escapeHtml(j.description)+'</textarea></div>'+
+    '<fieldset class="tender-fs"><legend>Tender tracking</legend>'+
+      '<label class="tender-check"><input type="checkbox" name="clientOrder" value="1"'+(j.clientOrder?" checked":"")+' /> <b>Client order</b> &ndash; a real request from this health service (counts in tender KPIs)</label>'+
+      '<div class="two-col">'+
+        '<div class="form-row"><label>Level</label><select name="grade">'+selectOptionsHtml(JOB_LEVELS, j.grade, "Select...")+'</select></div>'+
+        '<div class="form-row"><label>Date received</label><input type="date" name="dateReceived" value="'+(j.dateReceived||"")+'" /></div>'+
+      '</div>'+
+      '<div class="two-col">'+
+        '<div class="form-row"><label>Date acknowledged</label><input type="date" name="dateAcknowledged" value="'+(j.dateAcknowledged||"")+'" /></div>'+
+        '<div class="form-row"><label>Outcome</label><select name="outcome">'+selectOptionsHtml(JOB_OUTCOMES, j.outcome, "Still open")+'</select></div>'+
+      '</div>'+
+      '<div class="form-row"><label>Date filled / closed <span style="font-weight:400;color:var(--ink-400);">(filled in for you when you pick an outcome)</span></label><input type="date" name="dateClosed" value="'+(j.dateClosed||"")+'" /></div>'+
+    '</fieldset>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Recruiter</label><input type="text" name="recruiter" list="recruiter-list" value="'+escapeHtml(j.recruiter)+'" /></div>'+
       '<div class="form-row"><label>Date opened</label><input type="date" name="dateOpened" value="'+(j.dateOpened||todayISO())+'" /></div>'+
@@ -7886,6 +8092,7 @@ function render(){
   else if (key === "clients"){ body = renderClientsList(); }
   else if (key === "campaigns" && route[1]){ body = renderCampaignDetail(route[1]); }
   else if (key === "campaigns"){ body = renderCampaignsList(); }
+  else if (key === "tender-backfill"){ body = renderTenderBackfill(); }
   else if (key === "jobs" && route[1]){ body = renderJobDetail(route[1]); }
   else if (key === "jobs"){ body = renderJobsList(); }
   else if (key === "placements" && route[1]){ body = renderPlacementDetail(route[1], route[2]); }
@@ -8416,6 +8623,32 @@ document.addEventListener("click", function(e){
     if (bfIds.length) openModal(bulkFolderModalHtml(bfIds));
   }
   else if (action === "open-job"){ nav("#/jobs/"+actEl.getAttribute("data-id")); }
+  else if (action === "open-add-job-sub"){ openModal(addJobSubModalHtml(actEl.getAttribute("data-id"))); }
+  else if (action === "remove-job-sub"){
+    var rsId = actEl.getAttribute("data-id");
+    state.jobSubmissions = state.jobSubmissions.filter(function(x){ return x.id !== rsId; });
+    sbDelete("job_submissions", rsId); toast("Submission removed."); render();
+  }
+  else if (action === "backfill-placement-new"){
+    var bp = findPlacement(actEl.getAttribute("data-id")); if (!bp) return;
+    var bd = findDoctor(bp.doctorId);
+    var bj = addJob({ title: bp.jobTitle || bp.placementTitle || "Placement", hospitalId: bp.hospitalId, specialty: (bd && bd.specialty) || "", jobType: bp.placementType || "",
+      startDate: bp.startDate, endDate: bp.endDate, city: "", region: "", status: "Open", recruiter: bp.recruiter || "", recruiterUserId: bp.recruiterUserId || "",
+      dateOpened: bp.createdAt ? new Date(bp.createdAt).toISOString().slice(0,10) : todayISO(), clientOrder: true, grade: (bd && bd.grade) || "" });
+    linkPlacementToJob(bp, bj); persist();
+    toast("Client order created. Add the date it was received and acknowledged.");
+    openModal(addJobModalHtml(bj)); render();
+  }
+  else if (action === "backfill-sub-new"){
+    var br = backfillSubByKey(actEl.getAttribute("data-key")); if (!br) return;
+    var bdd = findDoctor(br.ad.doctorId);
+    var bjj = addJob({ title: ((bdd && bdd.grade) || "Consultant") + " " + ((bdd && bdd.specialty === "Psychiatry") ? "Psychiatrist" : ((bdd && bdd.specialty) || "")).trim() + (br.sub.name ? " – " + br.sub.name : ""),
+      hospitalId: br.sub.hospitalId || "", specialty: (bdd && bdd.specialty) || "", jobType: br.ad.engagement === "Permanent" ? "Permanent" : "Locum", status: "Open",
+      dateOpened: br.sub.date || todayISO(), dateReceived: br.sub.date || "", clientOrder: true, grade: (bdd && bdd.grade) || "" });
+    linkAdSubToJob(br, bjj); persist();
+    toast("Client order created. Check its details and dates.");
+    openModal(addJobModalHtml(bjj)); render();
+  }
   else if (action === "delete-task"){ deleteTask(actEl.getAttribute("data-id")); persist(); }
   else if (action === "delete-document"){ deleteDocumentRecord(actEl.getAttribute("data-id")); persist(); }
   else if (action === "toggle-credential-category"){
@@ -8613,6 +8846,22 @@ document.addEventListener("change", function(e){
   if (e.target.getAttribute && e.target.getAttribute("data-action") === "toggle-task"){
     toggleTask(e.target.getAttribute("data-id"));
     persist();
+    return;
+  }
+  var tAct = e.target.getAttribute ? e.target.getAttribute("data-action") : "";
+  if (tAct === "change-job-sub-status"){
+    var cx = (state.jobSubmissions||[]).filter(function(x){ return x.id === e.target.getAttribute("data-id"); })[0];
+    if (cx){ cx.status = e.target.value; sbUpdate("job_submissions", cx.id, { status: cx.status, updated_at: new Date().toISOString() }); toast("Status updated."); }
+    return;
+  }
+  if (tAct === "backfill-placement-link" && e.target.value){
+    var lp = findPlacement(e.target.getAttribute("data-id")), lj = findJob(e.target.value);
+    if (lp && lj){ linkPlacementToJob(lp, lj); persist(); toast("Placement linked to " + lj.title + "."); render(); }
+    return;
+  }
+  if (tAct === "backfill-sub-link" && e.target.value){
+    var lr = backfillSubByKey(e.target.getAttribute("data-key")), lj2 = findJob(e.target.value);
+    if (lr && lj2){ linkAdSubToJob(lr, lj2); persist(); toast("Submission linked to " + lj2.title + "."); render(); }
     return;
   }
   if (e.target.getAttribute && e.target.getAttribute("data-action") === "change-job-status"){
@@ -8958,12 +9207,19 @@ document.addEventListener("submit", function(e){
     toast("Email settings saved.");
   } else if (action === "submit-add-job"){
     if (!fd.get("hospitalId")){ toast("Please pick a hospital from the search results."); return; }
-    var j = addJob({ title:fd.get("title"), hospitalId:fd.get("hospitalId"), specialty:fd.get("specialty"), subSpecialty:fd.get("subSpecialty"), jobType:fd.get("jobType"), description:fd.get("description"), startDate:fd.get("startDate"), endDate:fd.get("endDate"), city:fd.get("city"), region:fd.get("region"), status:fd.get("status"), recruiter:fd.get("recruiter"), recruiterUserId:fd.get("recruiterUserId"), rate:fd.get("rate"), dateOpened:fd.get("dateOpened") });
+    var j = addJob({ title:fd.get("title"), hospitalId:fd.get("hospitalId"), specialty:fd.get("specialty"), subSpecialty:fd.get("subSpecialty"), jobType:fd.get("jobType"), description:fd.get("description"), startDate:fd.get("startDate"), endDate:fd.get("endDate"), city:fd.get("city"), region:fd.get("region"), status:fd.get("status"), recruiter:fd.get("recruiter"), recruiterUserId:fd.get("recruiterUserId"), rate:fd.get("rate"), dateOpened:fd.get("dateOpened"),
+      grade:fd.get("grade"), clientOrder:!!fd.get("clientOrder"), dateReceived:fd.get("dateReceived"), dateAcknowledged:fd.get("dateAcknowledged"), dateClosed:fd.get("dateClosed"), outcome:fd.get("outcome") });
     closeModal(); persist(); nav("#/jobs/"+j.id);
   } else if (action === "submit-edit-job"){
     if (!fd.get("hospitalId")){ toast("Please pick a hospital from the search results."); return; }
-    updateJob(form.getAttribute("data-id"), { title:fd.get("title"), hospitalId:fd.get("hospitalId"), specialty:fd.get("specialty"), subSpecialty:fd.get("subSpecialty"), jobType:fd.get("jobType"), description:fd.get("description"), startDate:fd.get("startDate"), endDate:fd.get("endDate"), city:fd.get("city"), region:fd.get("region"), status:fd.get("status"), recruiter:fd.get("recruiter"), recruiterUserId:fd.get("recruiterUserId"), rate:fd.get("rate"), dateOpened:fd.get("dateOpened") });
+    updateJob(form.getAttribute("data-id"), Object.assign({ title:fd.get("title"), hospitalId:fd.get("hospitalId"), specialty:fd.get("specialty"), subSpecialty:fd.get("subSpecialty"), jobType:fd.get("jobType"), description:fd.get("description"), startDate:fd.get("startDate"), endDate:fd.get("endDate"), city:fd.get("city"), region:fd.get("region"), status:fd.get("status"), recruiter:fd.get("recruiter"), recruiterUserId:fd.get("recruiterUserId"), rate:fd.get("rate"), dateOpened:fd.get("dateOpened") }, tenderFieldsFromForm(fd)));
     closeModal(); persist();
+  } else if (action === "submit-add-job-sub"){
+    if (!fd.get("doctorId")){ toast("Please pick a doctor from the search results."); return; }
+    var sjId = form.getAttribute("data-job");
+    if (subsForJob(sjId).some(function(x){ return x.doctorId === fd.get("doctorId"); })){ toast("That doctor is already submitted to this job."); return; }
+    addJobSubmission({ jobId: sjId, doctorId: fd.get("doctorId"), submittedAt: fd.get("submittedAt"), status: fd.get("status"), notes: fd.get("notes") });
+    closeModal(); persist(); toast("Submission recorded."); render();
   } else if (action === "submit-add-placement"){
     if (!fd.get("doctorId")){ toast("Please pick a doctor from the search results."); return; }
     if (!fd.get("hospitalId")){ toast("Please pick a hospital from the search results."); return; }
