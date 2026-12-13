@@ -418,6 +418,11 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .rag-pill{width:auto; height:auto; border-radius:999px; padding:3px 10px; font-size:12px; font-weight:600; color:#fff; margin-left:8px; white-space:nowrap; letter-spacing:0;}
 .rag-none{background:#EEE; color:#666 !important;}
 .cmp-cond{color:#8A4B00; font-weight:600;}
+.sub-check{border-radius:10px; padding:10px 14px; margin:6px 0 12px; font-size:13.5px;}
+.sub-check ul{margin:6px 0; padding-left:18px;}
+.sub-hard{background:#FDECEA; border:1px solid #F3B9B3; color:#7A1E16;}
+.sub-red{background:#FFF1E6; border:1px solid #F5C9A3;}
+.sub-amber{background:#FFF8E6; border:1px solid #F1D9A7;}
 .cmp-revoked td{opacity:.55;}
 .cmp-table td{vertical-align:top;}
 .cmp-exp-card{border:1px solid #F1D9A7; background:#FFF8EA; border-radius:12px; padding:12px 16px; margin:0 0 18px;}
@@ -6930,20 +6935,69 @@ function jobTenderPanelHtml(j){
         return '<tr><td>'+(d ? '<a href="#/doctors/'+d.id+'">'+escapeHtml(d.name)+'</a>' : '-')+'</td>'+
           '<td class="mono">'+fmtDate(x.submittedAt)+'</td>'+
           '<td><select class="stage-select" data-action="change-job-sub-status" data-id="'+x.id+'">'+SUBMISSION_STATUSES.map(function(s){ return '<option'+(s===x.status?" selected":"")+'>'+s+'</option>'; }).join("")+'</select></td>'+
-          '<td>'+escapeHtml(x.notes||"")+(x.backfilledFrom?' <span class="tender-muted">(back-filled)</span>':'')+'</td>'+
+          '<td>'+escapeHtml(x.notes||"")+(x.backfilledFrom?' <span class="tender-muted">(back-filled)</span>':'')+
+            (x.complianceStatus && x.complianceStatus !== "green" ? '<div><span class="rag rag-'+escapeHtml(x.complianceStatus)+'"></span> <span class="tender-muted">Submitted while '+escapeHtml(RAG_LABEL[x.complianceStatus]||x.complianceStatus).toLowerCase()+(x.overrideReason ? ': "'+escapeHtml(x.overrideReason)+'"' : '')+'</span></div>' : '')+'</td>'+
           '<td><button type="button" class="btn btn-sm" data-action="remove-job-sub" data-id="'+x.id+'">Remove</button></td></tr>';
       }).join("")+'</tbody></table></div>';
   }
   return html + '</div>';
 }
-function addJobSubModalHtml(jobId){
-  return '<h2>Record submission</h2><form data-action="submit-add-job-sub" data-job="'+jobId+'">'+
-    '<div class="form-row"><label>Doctor</label>'+comboPickerHtml("doctor","doctorId","","","Type to search doctors...",true)+'</div>'+
-    '<div class="two-col"><div class="form-row"><label>Date submitted</label><input type="date" name="submittedAt" value="'+todayISO()+'" required /></div>'+
-    '<div class="form-row"><label>Status</label><select name="status">'+SUBMISSION_STATUSES.map(function(s){ return '<option>'+s+'</option>'; }).join("")+'</select></div></div>'+
-    '<div class="form-row"><label>Notes</label><input type="text" name="notes" placeholder="Optional" /></div>'+
-    '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>'+
+function addJobSubModalHtml(jobId, pre){
+  pre = pre || {};
+  var d = pre.doctorId ? findDoctor(pre.doctorId) : null, chk = pre.check;
+  var html = '<h2>Record submission</h2><form data-action="submit-add-job-sub" data-job="'+jobId+'">'+
+    '<div class="form-row"><label>Doctor</label>'+comboPickerHtml("doctor","doctorId",pre.doctorId||"",d?d.name:"","Type to search doctors...",true)+'</div>'+
+    '<div class="two-col"><div class="form-row"><label>Date submitted</label><input type="date" name="submittedAt" value="'+(pre.submittedAt||todayISO())+'" required /></div>'+
+    '<div class="form-row"><label>Status</label><select name="status">'+SUBMISSION_STATUSES.map(function(s){ return '<option'+(s===pre.status?" selected":"")+'>'+s+'</option>'; }).join("")+'</select></div></div>'+
+    '<div class="form-row"><label>Notes</label><input type="text" name="notes" placeholder="Optional" value="'+escapeHtml(pre.notes||"")+'" /></div>';
+  if (chk){
+    html += '<input type="hidden" name="checkedFor" value="'+escapeHtml(pre.doctorId)+'" />';
+    if (chk.hard.length){
+      html += '<div class="sub-check sub-hard"><b>Can\'t submit '+escapeHtml(d?d.name:"this doctor")+'</b><ul>'+chk.hard.map(function(r){ return '<li>'+r+'</li>'; }).join("")+'</ul>'+
+        '<div>Fix these on the doctor\'s <a href="#/doctors/'+pre.doctorId+'/compliance" data-action="close-modal">Compliance tab</a> first.</div></div>';
+    } else if (chk.level === "red"){
+      html += '<div class="sub-check sub-red"><b>Compliance isn\'t all current</b><ul>'+chk.soft.map(function(r){ return '<li>'+r+'</li>'; }).join("")+'</ul>'+
+        '<div class="form-row" style="margin-top:8px;"><label>Reason for submitting anyway (this is logged)</label><textarea name="overrideReason" rows="2" required></textarea></div></div>';
+    } else if (chk.level === "amber"){
+      html += '<div class="sub-check sub-amber"><b>Heads up</b><ul>'+chk.soft.map(function(r){ return '<li>'+r+'</li>'; }).join("")+'</ul>You can still submit.</div>';
+    }
+  }
+  html += '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button>'+
+    (chk && chk.hard.length ? '' : '<button type="submit" class="btn btn-primary">'+(chk && chk.level !== "green" ? "Submit anyway" : "Save")+'</button>')+'</div>'+
   '</form>';
+  return html;
+}
+// WA Health services: public hospitals in WA, plus the WA health service names.
+function isWaHealthService(h){
+  if (!h) return false;
+  var name = h.name || "";
+  if (/\b(WACHS|WA Country Health|North Metropolitan Health|South Metropolitan Health|East Metropolitan Health|Child and Adolescent Health Service|WA Health)\b/i.test(name)) return true;
+  return h.region === "WA" && /public/i.test(h.type || "");
+}
+// What stops (hard), needs a reason (red) or just warns (amber) before submitting a doctor to a client.
+function submissionCheck(doctorId, hospitalId){
+  var dc = doctorCompliance(doctorId), hosp = findHospital(hospitalId);
+  var by = {}; dc.items.forEach(function(x){ by[x.def.key] = x; });
+  var hard = [], soft = [];
+  var ah = by.ahpra;
+  if (!ah.rec || ah.rec.na || ah.st.level === "red") hard.push("AHPRA registration isn't current (" + escapeHtml(ah.rec && ah.rec.na ? "marked not applicable" : ah.st.text) + ").");
+  var cons = consentsFor(doctorId);
+  if (!hospitalId){
+    if (!cons.some(function(c){ return !c.revokedAt && c.scope === "All clients"; })) hard.push("This job has no client set, so consent can't be checked. Add the client to the job, or record consent for All clients.");
+  } else if (!cons.some(function(c){ return consentCovers(c, hospitalId); })){
+    hard.push("No consent to refer covering " + escapeHtml(hosp ? hosp.name : "this client") + ".");
+  }
+  if (isWaHealthService(hosp)){
+    var pc = by.police_check;
+    if (!pc.rec || pc.rec.na || pc.st.level === "red") hard.push("WA Health service: national police check must be under 12 months old (" + escapeHtml(pc.rec && pc.rec.na ? "marked not applicable" : pc.st.text) + ").");
+  }
+  dc.items.forEach(function(x){
+    if (x.def.key === "ahpra") return;
+    if (x.def.key === "police_check" && isWaHealthService(hosp)) return;
+    if (x.st.level !== "green") soft.push(escapeHtml(x.def.label) + ": " + escapeHtml(x.st.text));
+  });
+  var level = hard.length ? "blocked" : (dc.items.some(function(x){ return x.st.level === "red" && !(x.def.key === "police_check" && isWaHealthService(hosp)) && x.def.key !== "ahpra"; }) ? "red" : (soft.length ? "amber" : "green"));
+  return { hard: hard, soft: soft, level: level, rag: dc.level };
 }
 
 /* ---------- Tender back-fill: link existing placements and Active Doctor submissions to client orders ---------- */
@@ -9422,9 +9476,15 @@ document.addEventListener("submit", function(e){
     closeModal(); toast("Consent recorded."); render();
   } else if (action === "submit-add-job-sub"){
     if (!fd.get("doctorId")){ toast("Please pick a doctor from the search results."); return; }
-    var sjId = form.getAttribute("data-job");
-    if (subsForJob(sjId).some(function(x){ return x.doctorId === fd.get("doctorId"); })){ toast("That doctor is already submitted to this job."); return; }
-    addJobSubmission({ jobId: sjId, doctorId: fd.get("doctorId"), submittedAt: fd.get("submittedAt"), status: fd.get("status"), notes: fd.get("notes") });
+    var sjId = form.getAttribute("data-job"), sjDoc = fd.get("doctorId"), sjJob = findJob(sjId);
+    if (subsForJob(sjId).some(function(x){ return x.doctorId === sjDoc; })){ toast("That doctor is already submitted to this job."); return; }
+    var sjChk = submissionCheck(sjDoc, sjJob ? sjJob.hospitalId : "");
+    var sjPre = { doctorId: sjDoc, submittedAt: fd.get("submittedAt"), status: fd.get("status"), notes: fd.get("notes"), check: sjChk };
+    // First press: show what the check found (unless all green). Second press confirms.
+    if (sjChk.hard.length || (sjChk.level !== "green" && fd.get("checkedFor") !== sjDoc)){ openModal(addJobSubModalHtml(sjId, sjPre)); return; }
+    if (sjChk.level === "red" && !(fd.get("overrideReason")||"").trim()){ toast("Please give a reason for submitting anyway."); return; }
+    addJobSubmission({ jobId: sjId, doctorId: sjDoc, submittedAt: fd.get("submittedAt"), status: fd.get("status"), notes: fd.get("notes"),
+      complianceStatus: sjChk.level === "green" ? "green" : sjChk.rag, overrideReason: sjChk.level === "red" ? fd.get("overrideReason").trim() : "" });
     closeModal(); persist(); toast("Submission recorded."); render();
   } else if (action === "submit-add-placement"){
     if (!fd.get("doctorId")){ toast("Please pick a doctor from the search results."); return; }
