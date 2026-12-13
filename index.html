@@ -418,6 +418,15 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .rag-pill{width:auto; height:auto; border-radius:999px; padding:3px 10px; font-size:12px; font-weight:600; color:#fff; margin-left:8px; white-space:nowrap; letter-spacing:0;}
 .rag-none{background:#EEE; color:#666 !important;}
 .cmp-cond{color:#8A4B00; font-weight:600;}
+.kpi-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:12px;}
+.kpi-card{background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px 16px;}
+.kpi-label{font-size:12.5px; color:var(--ink-500, #555);} .kpi-big{font-size:28px; font-weight:700; margin:6px 0 2px;} .kpi-small{font-size:12px; color:var(--ink-400);}
+.rep-filters{display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; margin:0 0 16px;}
+.rep-filters label{display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--ink-400); font-weight:600;}
+.rep-filters input, .rep-filters select{padding:7px 9px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:13.5px; background:#fff; max-width:240px;}
+.rep-print-head{margin:0 0 14px; font-size:13px; line-height:1.5;}
+@media (max-width:860px){ .kpi-grid{grid-template-columns:repeat(2,1fr);} }
+@media print{ .kpi-grid{grid-template-columns:repeat(3,1fr);} .table-wrap{overflow:visible !important;} .rep-table{font-size:8.5px; min-width:0 !important; width:100%; table-layout:auto;} .rep-table th, .rep-table td{padding:4px 5px !important; white-space:normal !important;} .rep-table th{font-size:7px; letter-spacing:0;} .rep-table .mono{font-size:8px;} .mtabs, .mnav-btn{display:none !important;} }
 .sub-check{border-radius:10px; padding:10px 14px; margin:6px 0 12px; font-size:13.5px;}
 .sub-check ul{margin:6px 0; padding-left:18px;}
 .sub-hard{background:#FDECEA; border:1px solid #F3B9B3; color:#7A1E16;}
@@ -1151,6 +1160,7 @@ var uiFilters = {
   doctors: { name:"", mobile:"", specialty:"", subSpecialty:"", location:"", email:"", position:"", recruiter:"", source:"", radar:"all", sortDir:"asc", page:1 },
   hospitals: { name:"", contact:"", location:"", recruiter:"", type:"", specialty:"", subSpecialty:"", page:1 },
   jobs: { title:"", hospital:"", specialty:"", location:"", status:"Open", recruiter:"", source:"all", limit:100 },
+  reports: { from:"", to:"", client:"", region:"" },
   placements: { doctor:"", hospital:"", status:"all" },
   clients: { name:"", jobTitle:"", specialty:"", subSpecialty:"", hospital:"", hospitalType:"", location:"", email:"", recruiter:"", sortDir:"asc", page:1 },
   invoices: { invoiceNumber:"", type:"", candidate:"", hospital:"", status:"", sortDir:"desc", page:1 },
@@ -3541,6 +3551,7 @@ function renderShell(bodyHtml, activeKey){
         navItem("#/invoices","Invoices", activeKey==="invoices", "invoices")+
         navItem("#/revenue","Revenue Tracker", activeKey==="revenue", "revenue")+
         navItem("#/contracts","Panels & tenders", activeKey==="contracts", "contracts", contractsExpiringSoon().length || null)+
+        navItem("#/reports","Reports", activeKey==="reports", "reports")+
       '</div>'+
       '<div class="rail-foot">'+
         navItem("#/settings","Settings", activeKey==="settings", "settings")+
@@ -3877,6 +3888,7 @@ var NAV_ICONS = {
   invoices: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8M12 17.5v-11"/>',
   tasks: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 12 2 2 4-4"/>',
   settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  reports: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
   contracts: '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5Z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/>',
   calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   pulse: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
@@ -7069,6 +7081,117 @@ function linkAdSubToJob(r, j){
   addJobSubmission({ jobId: j.id, doctorId: r.ad.doctorId, submittedAt: r.sub.date || todayISO(), status: "Submitted", backfilledFrom: "active:" + r.ad.id + ":" + r.idx, notes: "Back-filled from Active Doctors" });
 }
 
+/* ---------- Reports: tender KPIs (client orders only) ---------- */
+function jobRegion(j){ var h = findHospital(j.hospitalId); return j.region || (h && h.region) || ""; }
+function reportRows(){
+  var f = uiFilters.reports;
+  return clientOrderJobs().map(function(j){ return { j: j, k: jobKpis(j), h: findHospital(j.hospitalId), region: jobRegion(j) }; })
+    .filter(function(r){
+      if (f.from && (!r.k.received || r.k.received < f.from)) return false;
+      if (f.to && (!r.k.received || r.k.received > f.to)) return false;
+      if (f.client && r.j.hospitalId !== f.client) return false;
+      if (f.region && r.region !== f.region) return false;
+      return true;
+    }).sort(function(a,b){ return (b.k.received||"") < (a.k.received||"") ? -1 : 1; });
+}
+function avgOf(list){ var v = list.filter(function(n){ return n !== null && n !== undefined; }); return v.length ? { avg: v.reduce(function(a,b){ return a+b; }, 0) / v.length, n: v.length } : { avg: null, n: 0 }; }
+function fmt1(n){ return n === null ? "-" : (Math.round(n * 10) / 10).toString(); }
+function reportStats(rows){
+  var closed = rows.filter(function(r){ return r.j.outcome; }), filled = closed.filter(function(r){ return r.j.outcome === "Filled"; });
+  var bySpec = {}, levels = {};
+  filled.forEach(function(r){
+    var sp = r.j.specialty || "Not set", lv = r.j.grade || "Not set";
+    bySpec[sp] = bySpec[sp] || {}; bySpec[sp][lv] = (bySpec[sp][lv] || 0) + 1; levels[lv] = true;
+  });
+  return {
+    orders: rows.length, open: rows.length - closed.length, closed: closed.length, filled: filled.length,
+    notFilled: closed.filter(function(r){ return r.j.outcome === "Not filled"; }).length,
+    cancelled: closed.filter(function(r){ return r.j.outcome === "Cancelled by client"; }).length,
+    fillRate: closed.length ? filled.length / closed.length * 100 : null,
+    ack: avgOf(rows.map(function(r){ return r.k.daysToAcknowledge; })),
+    first: avgOf(rows.map(function(r){ return r.k.daysToFirstSubmission; })),
+    fill: avgOf(rows.map(function(r){ return r.k.daysToFill; })),
+    subs: rows.length ? rows.reduce(function(a,r){ return a + r.k.submissions; }, 0) / rows.length : null,
+    totalSubs: rows.reduce(function(a,r){ return a + r.k.submissions; }, 0),
+    bySpec: bySpec, levels: JOB_LEVELS.concat(["Not set"]).filter(function(l){ return levels[l]; })
+  };
+}
+function reportFilterText(){
+  var f = uiFilters.reports, h = f.client ? findHospital(f.client) : null;
+  return [ (f.from || f.to) ? "Orders received " + (f.from ? "from " + fmtDate(f.from) : "") + (f.to ? " to " + fmtDate(f.to) : "") : "All dates",
+    h ? "Client: " + h.name : "All clients", f.region ? "Region: " + f.region : "All regions" ].join(" · ");
+}
+function renderReports(){
+  var f = uiFilters.reports, rows = reportRows(), st = reportStats(rows);
+  var all = clientOrderJobs();
+  var clients = {}, regions = {};
+  all.forEach(function(j){ var h = findHospital(j.hospitalId); if (h) clients[h.id] = h.name; var rg = jobRegion(j); if (rg) regions[rg] = true; });
+  var html = '<div class="page-head"><div><h1>Reports</h1><div class="sub">Tender KPIs. Counts client orders only.</div></div>'+
+    '<div class="no-print" style="display:flex;gap:8px;"><button type="button" class="btn" data-action="report-csv">Download CSV</button>'+
+    '<button type="button" class="btn btn-primary" data-action="report-print">Print / save as PDF</button></div></div>';
+  html += '<div class="print-only rep-print-head"><b>The Doctor Network</b> &middot; Recruitment KPI report<br>'+escapeHtml(reportFilterText())+'<br>Generated '+fmtDate(todayISO())+'</div>';
+  if (!all.length){
+    return html + '<div class="empty"><h3>No client orders yet</h3><p>Tick "Client order" on a job (under Edit), or use Tender back-fill on the Jobs page to link your existing placements and submissions.</p><a class="btn btn-primary" href="#/tender-backfill">Open Tender back-fill</a></div>';
+  }
+  html += '<div class="rep-filters no-print">'+
+    '<label>Received from<input type="date" data-action="report-filter" data-key="from" value="'+f.from+'" /></label>'+
+    '<label>to<input type="date" data-action="report-filter" data-key="to" value="'+f.to+'" /></label>'+
+    '<label>Client<select data-action="report-filter" data-key="client"><option value="">All clients</option>'+Object.keys(clients).sort(function(a,b){ return clients[a] < clients[b] ? -1 : 1; }).map(function(id){ return '<option value="'+id+'"'+(id===f.client?" selected":"")+'>'+escapeHtml(clients[id])+'</option>'; }).join("")+'</select></label>'+
+    '<label>Region<select data-action="report-filter" data-key="region"><option value="">All regions</option>'+Object.keys(regions).sort().map(function(r){ return '<option'+(r===f.region?" selected":"")+'>'+escapeHtml(r)+'</option>'; }).join("")+'</select></label>'+
+    ((f.from||f.to||f.client||f.region) ? '<button type="button" class="btn btn-sm" data-action="report-clear">Clear</button>' : '')+'</div>';
+  var card = function(label, big, small){ return '<div class="kpi-card"><div class="kpi-label">'+label+'</div><div class="kpi-big">'+big+'</div><div class="kpi-small">'+small+'</div></div>'; };
+  var based = function(a){ return a.n ? "average, " + a.n + " order" + (a.n===1?"":"s") : "no data yet"; };
+  html += '<div class="kpi-grid">'+
+    card("Client orders", String(st.orders), st.open + " open · " + st.closed + " closed")+
+    card("Fill rate", st.fillRate === null ? "-" : Math.round(st.fillRate) + "%", st.closed ? st.filled + " filled of " + st.closed + " closed" : "no closed orders yet")+
+    card("Time to acknowledge", st.ack.avg === null ? "-" : fmt1(st.ack.avg) + " days", based(st.ack))+
+    card("Time to first submission", st.first.avg === null ? "-" : fmt1(st.first.avg) + " days", based(st.first))+
+    card("Time to fill", st.fill.avg === null ? "-" : fmt1(st.fill.avg) + " days", based(st.fill))+
+    card("Submissions per order", st.subs === null ? "-" : fmt1(st.subs), st.totalSubs + " submission" + (st.totalSubs===1?"":"s") + " in total")+
+  '</div>';
+  html += '<div class="panel" style="margin-top:16px;"><h2>Outcomes</h2><div class="field-grid">'+
+    '<div class="field-item"><label>Filled</label><div class="val">'+st.filled+'</div></div><div class="field-item"><label>Not filled</label><div class="val">'+st.notFilled+'</div></div>'+
+    '<div class="field-item"><label>Cancelled by client</label><div class="val">'+st.cancelled+'</div></div><div class="field-item"><label>Still open</label><div class="val">'+st.open+'</div></div></div></div>';
+  html += '<div class="panel" style="margin-top:16px;"><h2>Placements by specialty and level</h2>';
+  var specs = Object.keys(st.bySpec).sort();
+  if (!specs.length) html += '<p class="tender-muted">No filled orders in this view yet.</p>';
+  else html += '<div class="table-wrap"><table><thead><tr><th>Specialty</th>'+st.levels.map(function(l){ return '<th class="num">'+escapeHtml(l)+'</th>'; }).join("")+'<th class="num">Total</th></tr></thead><tbody>'+
+    specs.map(function(sp){ var tot = 0; return '<tr><td>'+escapeHtml(sp)+'</td>'+st.levels.map(function(l){ var n = st.bySpec[sp][l] || 0; tot += n; return '<td class="num">'+(n||"-")+'</td>'; }).join("")+'<td class="num"><b>'+tot+'</b></td></tr>'; }).join("")+'</tbody></table></div>';
+  html += '</div>';
+  html += '<div class="panel" style="margin-top:16px;"><h2>Client orders ('+rows.length+')</h2>';
+  if (!rows.length) html += '<p class="tender-muted">No client orders match these filters.</p>';
+  else html += '<div class="table-wrap"><table class="rep-table"><thead><tr><th>Received</th><th>Job</th><th>Client</th><th>Region</th><th>Specialty</th><th>Level</th><th>Type</th><th class="num">Days to ack.</th><th class="num">Days to 1st sub.</th><th class="num">Subs</th><th>Outcome</th><th class="num">Days to fill</th></tr></thead><tbody>'+
+    rows.map(function(r){ var n = function(v){ return v === null ? "-" : v; };
+      return '<tr data-action="open-job" data-id="'+r.j.id+'"><td class="mono">'+(r.k.received ? fmtDate(r.k.received) : "-")+'</td><td class="name">'+escapeHtml(r.j.title)+'</td><td>'+escapeHtml(r.h ? r.h.name : "-")+'</td><td>'+escapeHtml(r.region||"-")+'</td>'+
+        '<td>'+escapeHtml(r.j.specialty||"-")+'</td><td>'+escapeHtml(r.j.grade||"-")+'</td><td>'+escapeHtml(r.j.jobType||"-")+'</td><td class="num">'+n(r.k.daysToAcknowledge)+'</td><td class="num">'+n(r.k.daysToFirstSubmission)+'</td>'+
+        '<td class="num">'+r.k.submissions+'</td><td>'+escapeHtml(r.j.outcome||"Open")+'</td><td class="num">'+n(r.k.daysToFill)+'</td></tr>'; }).join("")+'</tbody></table></div>';
+  html += '</div><p class="tender-muted" style="margin-top:10px;">Days are counted from the date the order was received. Fill rate = filled orders &divide; closed orders (filled, not filled or cancelled).</p>';
+  return html;
+}
+function reportCsv(){
+  var rows = reportRows(), st = reportStats(rows);
+  var q = function(v){ v = (v === null || v === undefined) ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  var out = [];
+  out.push(["The Doctor Network - Recruitment KPI report"].map(q).join(","));
+  out.push([reportFilterText().replace(/ · /g, "; ")].map(q).join(","));
+  out.push(["Generated", todayISO()].map(q).join(","));
+  out.push("");
+  [["Client orders", st.orders], ["Open", st.open], ["Closed", st.closed], ["Filled", st.filled], ["Not filled", st.notFilled], ["Cancelled by client", st.cancelled],
+   ["Fill rate (%)", st.fillRate === null ? "" : Math.round(st.fillRate)], ["Average days to acknowledge", fmt1(st.ack.avg)], ["Average days to first submission", fmt1(st.first.avg)],
+   ["Average days to fill", fmt1(st.fill.avg)], ["Average submissions per order", fmt1(st.subs)], ["Total submissions", st.totalSubs]].forEach(function(r){ out.push(r.map(q).join(",")); });
+  out.push("");
+  out.push(["Placements by specialty and level"].join(","));
+  out.push(["Specialty","Level","Filled"].join(","));
+  Object.keys(st.bySpec).sort().forEach(function(sp){ Object.keys(st.bySpec[sp]).forEach(function(l){ out.push([sp, l, st.bySpec[sp][l]].map(q).join(",")); }); });
+  out.push("");
+  out.push(["Date received","Date acknowledged","Date first submitted","Date closed","Job","Client","Region","Specialty","Level","Type","Days to acknowledge","Days to first submission","Candidates submitted","Outcome","Days to fill"].join(","));
+  rows.forEach(function(r){ out.push([r.k.received, r.j.dateAcknowledged, r.k.firstSubmission, r.j.dateClosed, r.j.title, r.h ? r.h.name : "", r.region, r.j.specialty, r.j.grade, r.j.jobType,
+    r.k.daysToAcknowledge, r.k.daysToFirstSubmission, r.k.submissions, r.j.outcome || "Open", r.k.daysToFill].map(q).join(",")); });
+  var blob = new Blob(["\ufeff" + out.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "TDN-KPI-report-" + todayISO() + ".csv";
+  document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+
 /* ---------- Placements master list ---------- */
 
 function renderPlacementsList(){
@@ -8334,6 +8457,7 @@ function render(){
   else if (key === "placements"){ body = renderPlacementsList(); }
   else if (key === "revenue"){ body = renderRevenueTracker(); }
   else if (key === "contracts"){ body = renderContracts(); }
+  else if (key === "reports"){ body = renderReports(); }
   else if (key === "active"){ body = renderActiveDoctors(); }
   else if (key === "timesheets" && route[1]){ body = renderTimesheetDetail(route[1]); }
   else if (key === "timesheets"){ body = renderTimesheetsList(); }
@@ -8858,6 +8982,9 @@ document.addEventListener("click", function(e){
     if (bfIds.length) openModal(bulkFolderModalHtml(bfIds));
   }
   else if (action === "open-job"){ nav("#/jobs/"+actEl.getAttribute("data-id")); }
+  else if (action === "report-csv"){ reportCsv(); }
+  else if (action === "report-print"){ window.print(); }
+  else if (action === "report-clear"){ uiFilters.reports = { from:"", to:"", client:"", region:"" }; render(); }
   else if (action === "open-cmp-edit"){ openModal(cmpEditModalHtml(actEl.getAttribute("data-doctor"), actEl.getAttribute("data-item"))); }
   else if (action === "open-consent-add"){ openModal(consentAddModalHtml(actEl.getAttribute("data-doctor"))); }
   else if (action === "revoke-consent"){
@@ -9090,6 +9217,7 @@ document.addEventListener("change", function(e){
     return;
   }
   var tAct = e.target.getAttribute ? e.target.getAttribute("data-action") : "";
+  if (tAct === "report-filter"){ uiFilters.reports[e.target.getAttribute("data-key")] = e.target.value; render(); return; }
   if (tAct === "change-job-sub-status"){
     var cx = (state.jobSubmissions||[]).filter(function(x){ return x.id === e.target.getAttribute("data-id"); })[0];
     if (cx){ cx.status = e.target.value; sbUpdate("job_submissions", cx.id, { status: cx.status, updated_at: new Date().toISOString() }); toast("Status updated."); }
