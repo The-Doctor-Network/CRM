@@ -413,6 +413,16 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .ad-add{border:1px dashed var(--line); background:none; border-radius:10px; padding:8px; font:inherit; font-size:12.5px; color:var(--ink-400); cursor:pointer;}
 .ad-add:hover{color:var(--teal-700); border-color:var(--teal-600);}
 .ad-hint{font-size:12.5px; color:var(--ink-400); margin:-4px 0 14px;}
+.rag{display:inline-block; width:10px; height:10px; border-radius:50%; vertical-align:middle;}
+.rag-green{background:#2E9E5B;} .rag-amber{background:#E0A100;} .rag-red{background:#D2453B;}
+.rag-pill{width:auto; height:auto; border-radius:999px; padding:3px 10px; font-size:12px; font-weight:600; color:#fff; margin-left:8px; white-space:nowrap; letter-spacing:0;}
+.rag-none{background:#EEE; color:#666 !important;}
+.cmp-cond{color:#8A4B00; font-weight:600;}
+.cmp-revoked td{opacity:.55;}
+.cmp-table td{vertical-align:top;}
+.cmp-exp-card{border:1px solid #F1D9A7; background:#FFF8EA; border-radius:12px; padding:12px 16px; margin:0 0 18px;}
+.cmp-exp-head{display:flex; gap:8px; align-items:center; margin-bottom:6px;}
+.cmp-exp-card ul{margin:0; padding-left:4px; list-style:none;} .cmp-exp-card li{margin:3px 0; font-size:13.5px;}
 .tender-fs{border:1px solid var(--line); border-radius:10px; padding:10px 14px 4px; margin:6px 0 14px;}
 .tender-fs legend{font-weight:700; font-size:13px; padding:0 6px;}
 .tender-check{display:flex; gap:8px; align-items:flex-start; font-weight:400 !important; margin:4px 0 10px; font-size:13.5px;}
@@ -2073,6 +2083,91 @@ function jobKpis(j){
   };
 }
 function daysText(n){ return n === null || n === undefined ? "-" : (n + (n === 1 ? " day" : " days")); }
+
+/* ---------- Compliance (per doctor) ---------- */
+// One row per item. "need" = what must be filled in for the item to count as complete.
+var COMPLIANCE_ITEMS = [
+  { key:"ahpra", label:"AHPRA registration", refLabel:"Registration number", need:["ref","expiry"], fields:["ref","expiry","conditions"], docCats:["ahpra_registration","specialist_registration"], hint:"Registration usually renews on 30 September." },
+  { key:"id_verified", label:"ID verified", need:["verified"], fields:["verified"], verifiedLabel:"Date ID sighted / verified", docCats:["id_documents"] },
+  { key:"right_to_work", label:"Right to work / VEVO", refLabel:"Citizenship or visa (subclass)", need:["ref","verified"], fields:["ref","verified","expiry"], verifiedLabel:"Date checked (VEVO)", expiryLabel:"Visa expiry (blank if citizen / PR)", docCats:["work_rights_visa"] },
+  { key:"references", label:"References", need:["count","verified"], fields:["count","verified"], verifiedLabel:"Date of latest reference", docCats:["references"], hint:"At least 2 references are needed." },
+  { key:"police_check", label:"National police check", refLabel:"Certificate number", need:["issued"], fields:["ref","issued"], docCats:["criminal_history_check"], hint:"Valid for 12 months from the date issued." },
+  { key:"wwcc_wa", label:"Working With Children Check (WA)", refLabel:"WWC card number", need:["ref","expiry"], fields:["ref","expiry"], docCats:["wwcc"] },
+  { key:"immunisations", label:"Immunisations", need:["verified"], fields:["verified","expiry"], verifiedLabel:"Date evidence checked", expiryLabel:"Next due (if any)", docCats:["vaccination_evidence"] },
+  { key:"indemnity", label:"Medical indemnity", refLabel:"Insurer and policy number", need:["ref","expiry"], fields:["ref","expiry"], docCats:["professional_indemnity"] }
+];
+var CONSENT_METHODS = ["Signed form","Email","Candidate portal","Verbal (phone)","SMS"];
+function rowToCompliance(r){
+  return { id:r.id, doctorId:r.doctor_id, item:r.item, ref:r.ref||"", issued:r.issued_date||"", expiry:r.expiry_date||"", verified:r.verified_date||"",
+    conditions:r.conditions||"", count:(r.ref_count===null||r.ref_count===undefined)?"":r.ref_count, notes:r.notes||"", documentId:r.document_id||"",
+    na:!!r.not_applicable, updatedBy:r.updated_by||"", updatedAt:r.updated_at||"" };
+}
+function complianceToRow(c){
+  return { id:c.id, doctor_id:c.doctorId, item:c.item, ref:c.ref||null, issued_date:strOrNull(c.issued), expiry_date:strOrNull(c.expiry),
+    verified_date:strOrNull(c.verified), conditions:c.conditions||null, ref_count:(c.count===""||c.count===null||c.count===undefined)?null:+c.count,
+    notes:c.notes||null, document_id:c.documentId||null, not_applicable:!!c.na, updated_by:getViewerName(), updated_at:new Date().toISOString() };
+}
+function rowToConsent(r){
+  return { id:r.id, doctorId:r.doctor_id, scope:r.scope||"Specific clients", hospitalIds:r.hospital_ids||[], clientNames:r.client_names||"",
+    date:r.consent_date||"", method:r.method||"", notes:r.notes||"", documentId:r.document_id||"", revokedAt:r.revoked_at||"", recordedBy:r.recorded_by||"" };
+}
+function consentToRow(c){
+  return { id:c.id, doctor_id:c.doctorId, scope:c.scope, hospital_ids:c.hospitalIds||[], client_names:c.clientNames||null, consent_date:c.date||todayISO(),
+    method:c.method, notes:c.notes||null, document_id:c.documentId||null, revoked_at:strOrNull(c.revokedAt), recorded_by:c.recordedBy||getViewerName(), updated_at:new Date().toISOString() };
+}
+function complianceFor(doctorId){ return (state.compliance||[]).filter(function(c){ return c.doctorId === doctorId; }); }
+function complianceItem(doctorId, key){ return (state.compliance||[]).filter(function(c){ return c.doctorId === doctorId && c.item === key; })[0] || null; }
+function consentsFor(doctorId){ return (state.consents||[]).filter(function(c){ return c.doctorId === doctorId; }); }
+function addMonthsISO(iso, n){ if (!iso) return ""; var d = new Date(iso + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0,10); }
+// When an item stops being valid (police checks run 12 months from issue).
+function itemExpiry(def, c){
+  if (!c) return "";
+  if (def.key === "police_check") return c.issued ? addMonthsISO(c.issued, 12) : "";
+  return c.expiry || "";
+}
+// -> { level: "green"|"amber"|"red", text }
+function itemStatus(def, c){
+  if (c && c.na) return { level:"green", text:"Not applicable" };
+  if (!c) return { level:"red", text:"Missing" };
+  var missing = def.need.filter(function(f){ return f === "count" ? (c.count === "" || c.count === null) : !c[f]; });
+  if (missing.length) return { level:"red", text:"Incomplete" };
+  if (def.key === "references" && +c.count < 2) return { level:"red", text:"Only " + c.count + " reference" + (+c.count === 1 ? "" : "s") };
+  var exp = itemExpiry(def, c);
+  if (exp){
+    var left = daysBetweenISO(todayISO(), exp);
+    if (left < 0) return { level:"red", text:"Expired " + fmtDate(exp) };
+    if (left <= 30) return { level:"amber", text:"Expires " + fmtDate(exp) + " (" + daysText(left) + ")" };
+    return { level:"green", text:"Current to " + fmtDate(exp) };
+  }
+  return { level:"green", text:"Complete" };
+}
+function doctorCompliance(doctorId){
+  var items = COMPLIANCE_ITEMS.map(function(def){ var c = complianceItem(doctorId, def.key); return { def:def, rec:c, st:itemStatus(def, c) }; });
+  var level = items.some(function(x){ return x.st.level === "red"; }) ? "red" : (items.some(function(x){ return x.st.level === "amber"; }) ? "amber" : "green");
+  return { level: level, items: items, started: complianceFor(doctorId).length > 0 };
+}
+var RAG_LABEL = { green:"All current", amber:"Expiring soon", red:"Expired or missing" };
+function ragDotHtml(doctorId, withText){
+  var dc = doctorCompliance(doctorId);
+  if (!dc.started) return withText ? '<span class="rag rag-pill rag-none" title="Compliance not started">Compliance not started</span>' : '';
+  return '<span class="rag rag-'+dc.level+(withText?' rag-pill':'')+'" title="Compliance: '+RAG_LABEL[dc.level]+'">'+(withText ? RAG_LABEL[dc.level] : '')+'</span>';
+}
+function consentCovers(c, hospitalId){
+  if (c.revokedAt) return false;
+  return c.scope === "All clients" || (c.hospitalIds||[]).indexOf(hospitalId) >= 0;
+}
+// Expiring in the next `days` days, or expired in the last 30, for doctors whose compliance has been started.
+function upcomingExpiries(days){
+  var out = [];
+  (state.compliance||[]).forEach(function(c){
+    if (c.na) return;
+    var def = COMPLIANCE_ITEMS.filter(function(d){ return d.key === c.item; })[0]; if (!def) return;
+    var exp = itemExpiry(def, c); if (!exp) return;
+    var left = daysBetweenISO(todayISO(), exp);
+    if (left <= days && left >= -30) out.push({ doctorId:c.doctorId, def:def, expiry:exp, left:left });
+  });
+  return out.sort(function(a,b){ return a.left - b.left; });
+}
 function placementToRow(p){
   return {
     id: p.id, doctor_id: p.doctorId||null, hospital_id: p.hospitalId||null, job_id: p.jobId||null,
@@ -2296,7 +2391,7 @@ function initAuth(){
     } else if (!currentUser){
       dataLoaded = false;
       state.doctors = []; state.hospitals = []; state.clients = []; state.notes = []; state.tasks = [];
-      state.jobs = []; state.jobSubmissions = []; state.placements = []; state.timesheets = []; state.invoices = []; state.emailTemplates = [];
+      state.jobs = []; state.jobSubmissions = []; state.compliance = []; state.consents = []; state.placements = []; state.timesheets = []; state.invoices = []; state.emailTemplates = [];
       state.sentEmails = []; state.mySettings = { displayName:"", sendFromEmail:"", signatureHtml:"" }; state.jobInterests = []; state.documents = [];
       state.campaigns = []; state.campaignRecipients = []; state.candidateAgreements = []; state.clientSurveys = []; state.folders = []; state.folderMembers = []; state.activeDoctors = []; state.placementConfirmations = [];
       invalidateRecruitersCache();
@@ -2367,7 +2462,9 @@ function loadInitialData(){
     sbFetchAll("placement_confirmations"),
     sbFetchAll("contracts"),
     sbFetchAll("market_coverage"),
-    sbFetchAll("job_submissions")
+    sbFetchAll("job_submissions"),
+    sbFetchAll("doctor_compliance"),
+    sbFetchAll("referral_consents")
   ]).then(function(results){
     state.doctors = (results[0]||[]).map(rowToDoctor);
     state.hospitals = (results[1]||[]).map(rowToHospital);
@@ -2404,6 +2501,8 @@ function loadInitialData(){
     state.contracts = (results[23]||[]).map(rowToContract);
     state.coverage = (results[24]||[]).map(rowToCoverage);
     state.jobSubmissions = (results[25]||[]).map(rowToJobSub);
+    state.compliance = (results[26]||[]).map(rowToCompliance);
+    state.consents = (results[27]||[]).map(rowToConsent);
     maybeCreateStorageCheckTask();
     maybeCreateAnnualSurveyTask();
     sweepDocumentExpiries();
@@ -3840,6 +3939,13 @@ function renderOverview(){
     }).join("")+'</div>'+
     '<div class="ov-card-foot"><a class="ov-link" href="#/active">Open Active Doctors '+navIcon("arrow","ov-arrow")+'</a></div></div>';
 
+  var exps = upcomingExpiries(30);
+  if (exps.length){
+    html += '<div class="cmp-exp-card"><div class="cmp-exp-head">'+navIcon("contracts","ov-ico")+'<strong>Compliance expiring in the next 30 days ('+exps.length+')</strong></div><ul>'+
+      exps.slice(0, 8).map(function(x){ var dd = findDoctor(x.doctorId);
+        return '<li><span class="rag rag-'+(x.left < 0 ? "red" : "amber")+'"></span> <a href="#/doctors/'+x.doctorId+'/compliance">'+escapeHtml(dd ? dd.name : "Doctor")+'</a> &ndash; '+escapeHtml(x.def.label)+' '+(x.left < 0 ? "expired " : "expires ")+fmtDate(x.expiry)+'</li>'; }).join("")+
+      (exps.length > 8 ? '<li class="tender-muted">and '+(exps.length-8)+' more</li>' : '')+'</ul></div>';
+  }
   var ctSoon = contractsExpiringSoon();
   if (ctSoon.length){
     html += '<a class="ct-banner" href="#/contracts">'+navIcon("contracts","ov-ico")+'<span><strong>'+ctSoon.length+' contract'+(ctSoon.length===1?"":"s")+' expiring within 6 months:</strong> '+
@@ -3998,7 +4104,7 @@ function activeCardHtml(a){
   if (!tags && d.position) tags = '<span class="ad-tag tg-grey">'+escapeHtml(d.position)+'</span>';
   var dates = activeDatesText(a);
   return '<div class="ad-card" draggable="true" data-ad-id="'+a.id+'" data-action="open-active-edit" data-id="'+a.id+'">'+
-    '<div class="ad-card-head"><div class="ad-name">'+escapeHtml(d.name)+'</div>'+
+    '<div class="ad-card-head"><div class="ad-name">'+escapeHtml(d.name)+' '+ragDotHtml(d.id)+'</div>'+
       '<button type="button" class="btn-icon" data-action="quick-view-doctor" data-id="'+d.id+'" title="Quick view" aria-label="Quick view '+escapeHtml(d.name)+'">&#128065;</button></div>'+
     (tags || a.overseas ? '<div class="ad-tags">'+(a.overseas ? '<span class="ad-tag tg-blue">Overseas</span>' : '')+tags+'</div>' : '')+
     (dates ? '<div class="ad-line">'+dates+'</div>' : '')+
@@ -5641,7 +5747,7 @@ function renderDoctorsList(){
       html += '<tr data-action="open-doctor" data-id="'+d.id+'">'+
         '<td class="checkcell"><input type="checkbox" class="doctor-select" data-id="'+d.id+'" '+checked+' /></td>'+
         '<td class="checkcell"><button type="button" class="btn-icon" data-action="quick-view-doctor" data-id="'+d.id+'" title="Quick view" aria-label="Quick view '+escapeHtml(d.name)+'">&#128065;</button></td>'+
-        '<td class="name">'+escapeHtml(d.name)+(d.emailBlocked?' <span class="email-blocked-badge" title="'+escapeHtml(emailBlockedNote(d))+'">Blocked</span>':'')+'</td>'+
+        '<td class="name">'+escapeHtml(d.name)+' '+ragDotHtml(d.id)+(d.emailBlocked?' <span class="email-blocked-badge" title="'+escapeHtml(emailBlockedNote(d))+'">Blocked</span>':'')+'</td>'+
         '<td>'+escapeHtml(d.mobile||"-")+'</td>'+
         '<td>'+emailDisplayHtml(d)+'</td>'+
         '<td>'+escapeHtml(d.specialty||"-")+'</td>'+
@@ -5676,6 +5782,7 @@ function doctorTabs(id, active){
     '<a href="#/doctors/'+id+'/placements" class="'+(active==="placements"?"active":"")+'">Placements</a>'+
     '<a href="#/doctors/'+id+'/notes" class="'+(active==="notes"?"active":"")+'">Notes</a>'+
     '<a href="#/doctors/'+id+'/documents" class="'+(active==="documents"?"active":"")+'">Documents</a>'+
+    '<a href="#/doctors/'+id+'/compliance" class="'+(active==="compliance"?"active":"")+'">Compliance '+ragDotHtml(id)+'</a>'+
   '</div>';
 }
 
@@ -5685,7 +5792,7 @@ function renderDoctorDetail(id, tab){
   tab = tab || "snapshot";
 
   var html = '<div class="detail-head">'+
-    '<div class="detail-title"><h1>'+escapeHtml(d.name)+'</h1><div class="org-sub">'+escapeHtml(d.position||"")+(d.specialty?(" &middot; "+escapeHtml(d.specialty)):"")+'</div>'+
+    '<div class="detail-title"><h1>'+escapeHtml(d.name)+' '+ragDotHtml(d.id, true)+'</h1><div class="org-sub">'+escapeHtml(d.position||"")+(d.specialty?(" &middot; "+escapeHtml(d.specialty)):"")+'</div>'+
     '<div class="contact-line">'+
       (d.emailBlocked ? '<span class="email-blocked-tag" title="'+escapeHtml(emailBlockedNote(d))+'">Email blocked'+(d.emailBlockedUntil?(" until "+escapeHtml(fmtDate(d.emailBlockedUntil))):"")+'</span>' : (d.email ? '<a href="mailto:'+escapeHtml(d.email)+'">'+escapeHtml(d.email)+'</a>' : ''))+
       (d.mobile ? '<a href="tel:'+escapeHtml(d.mobile)+'">'+escapeHtml(d.mobile)+'</a>' : '')+
@@ -5706,10 +5813,84 @@ function renderDoctorDetail(id, tab){
     html += renderNotesTab("doctor", d.id);
   } else if (tab === "documents"){
     html += renderDoctorCredentialingTab(d);
+  } else if (tab === "compliance"){
+    html += renderDoctorComplianceTab(d);
   } else {
     html += renderDoctorSnapshotTab(d);
   }
   return html;
+}
+
+function renderDoctorComplianceTab(d){
+  var dc = doctorCompliance(d.id);
+  var html = '<div class="panel"><div class="tender-head"><h2>Compliance</h2>'+ragDotHtml(d.id, true)+'</div>'+
+    '<p class="tender-muted">Green = everything current. Amber = something expires within 30 days. Red = expired, missing or incomplete. Tick "Not applicable" for anything that doesn\'t apply to this doctor.</p>'+
+    '<div class="table-wrap"><table class="cmp-table"><thead><tr><th>Item</th><th>Status</th><th>Details</th><th>Document</th><th></th></tr></thead><tbody>';
+  dc.items.forEach(function(x){
+    var c = x.rec, bits = [];
+    if (c && !c.na){
+      if (c.ref) bits.push(escapeHtml(c.ref));
+      if (c.count !== "") bits.push(escapeHtml(String(c.count)) + " on file");
+      if (c.issued) bits.push("Issued " + fmtDate(c.issued));
+      if (c.verified) bits.push((x.def.key === "references" ? "Latest " : "Checked ") + fmtDate(c.verified));
+      if (c.conditions) bits.push('<span class="cmp-cond">Conditions / notations: ' + escapeHtml(c.conditions) + '</span>');
+      if (c.notes) bits.push('<span class="tender-muted">' + escapeHtml(c.notes) + '</span>');
+    }
+    var doc = c && c.documentId ? state.documents.filter(function(dd){ return dd.id === c.documentId; })[0] : null;
+    html += '<tr><td><b>'+escapeHtml(x.def.label)+'</b>'+(x.def.hint ? '<div class="tender-muted">'+escapeHtml(x.def.hint)+'</div>' : '')+'</td>'+
+      '<td><span class="rag rag-'+x.st.level+'"></span> '+escapeHtml(x.st.text)+'</td>'+
+      '<td>'+(bits.join("<br>")||'<span class="tender-muted">-</span>')+'</td>'+
+      '<td>'+(doc ? '<a href="#" data-action="open-contract-doc" data-id="'+doc.id+'">'+escapeHtml(doc.name)+'</a>' : '<span class="tender-muted">-</span>')+'</td>'+
+      '<td><button type="button" class="btn btn-sm" data-action="open-cmp-edit" data-doctor="'+d.id+'" data-item="'+x.def.key+'">'+(c ? "Edit" : "Add")+'</button></td></tr>';
+  });
+  html += '</tbody></table></div></div>';
+
+  var cons = consentsFor(d.id).slice().sort(function(a,b){ return (b.date||"") < (a.date||"") ? -1 : 1; });
+  html += '<div class="panel" style="margin-top:16px;"><div class="tender-subs-head" style="margin-top:0;"><h2 style="margin:0;">Consent to refer</h2>'+
+    '<button type="button" class="btn btn-sm btn-primary" data-action="open-consent-add" data-doctor="'+d.id+'">+ Record consent</button></div>'+
+    '<p class="tender-muted">The doctor\'s OK to put them forward. You can\'t submit a doctor to a client their consent doesn\'t cover.</p>';
+  if (!cons.length) html += '<p><span class="rag rag-red"></span> No consent recorded yet.</p>';
+  else html += '<div class="table-wrap"><table><thead><tr><th>Covers</th><th>Given</th><th>Method</th><th>Notes</th><th></th></tr></thead><tbody>'+cons.map(function(c){
+      var covers = c.scope === "All clients" ? "All clients" : (c.hospitalIds||[]).map(function(h){ var hh = findHospital(h); return hh ? hh.name : h; }).concat(c.clientNames ? [c.clientNames] : []).join(", ");
+      return '<tr'+(c.revokedAt?' class="cmp-revoked"':'')+'><td>'+escapeHtml(covers||"-")+(c.revokedAt ? ' <span class="tender-muted">(withdrawn '+fmtDate(c.revokedAt)+')</span>' : '')+'</td>'+
+        '<td class="mono">'+fmtDate(c.date)+'</td><td>'+escapeHtml(c.method)+'</td><td>'+escapeHtml(c.notes||"")+'</td>'+
+        '<td>'+(c.revokedAt ? '' : '<button type="button" class="btn btn-sm" data-action="revoke-consent" data-id="'+c.id+'">Withdraw</button>')+'</td></tr>';
+    }).join("")+'</tbody></table></div>';
+  html += '</div>';
+  return html;
+}
+function cmpEditModalHtml(doctorId, key){
+  var def = COMPLIANCE_ITEMS.filter(function(x){ return x.key === key; })[0];
+  var c = complianceItem(doctorId, key) || {};
+  var has = function(f){ return def.fields.indexOf(f) >= 0; };
+  var docs = documentsFor("doctor", doctorId).slice().sort(function(a,b){ return (def.docCats.indexOf(a.category) >= 0 ? 0 : 1) - (def.docCats.indexOf(b.category) >= 0 ? 0 : 1); });
+  return '<h2>'+escapeHtml(def.label)+'</h2><form data-action="submit-cmp" data-doctor="'+doctorId+'" data-item="'+key+'">'+
+    (def.hint ? '<p class="tender-muted">'+escapeHtml(def.hint)+'</p>' : '')+
+    '<label class="tender-check"><input type="checkbox" name="na" value="1"'+(c.na?" checked":"")+' /> Not applicable for this doctor</label>'+
+    (has("ref") ? '<div class="form-row"><label>'+escapeHtml(def.refLabel||"Reference")+'</label><input type="text" name="ref" value="'+escapeHtml(c.ref||"")+'" /></div>' : '')+
+    '<div class="two-col">'+
+      (has("issued") ? '<div class="form-row"><label>Date issued</label><input type="date" name="issued" value="'+(c.issued||"")+'" /></div>' : '')+
+      (has("verified") ? '<div class="form-row"><label>'+escapeHtml(def.verifiedLabel||"Date verified")+'</label><input type="date" name="verified" value="'+(c.verified||"")+'" /></div>' : '')+
+      (has("expiry") ? '<div class="form-row"><label>'+escapeHtml(def.expiryLabel||"Expiry date")+'</label><input type="date" name="expiry" value="'+(c.expiry||"")+'" /></div>' : '')+
+      (has("count") ? '<div class="form-row"><label>Number of references</label><input type="number" min="0" name="count" value="'+escapeHtml(String(c.count===undefined?"":c.count))+'" /></div>' : '')+
+    '</div>'+
+    (has("conditions") ? '<div class="form-row"><label>Conditions, notations or undertakings <span style="font-weight:400;color:var(--ink-400);">(blank if none)</span></label><textarea name="conditions" rows="2">'+escapeHtml(c.conditions||"")+'</textarea></div>' : '')+
+    '<div class="form-row"><label>Document</label><select name="documentId"><option value="">None</option>'+docs.map(function(dd){ return '<option value="'+dd.id+'"'+(dd.id===c.documentId?" selected":"")+'>'+escapeHtml(dd.name)+'</option>'; }).join("")+'</select>'+
+      '<div class="tender-muted" style="margin-top:4px;">Upload files on the Documents tab first, then link them here.</div></div>'+
+    '<div class="form-row"><label>Notes</label><input type="text" name="notes" value="'+escapeHtml(c.notes||"")+'" /></div>'+
+    '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>'+
+  '</form>';
+}
+function consentAddModalHtml(doctorId){
+  return '<h2>Record consent to refer</h2><form data-action="submit-consent" data-doctor="'+doctorId+'">'+
+    '<div class="form-row"><label>Covers</label><select name="scope" id="consent-scope"><option>Specific clients</option><option>All clients</option></select></div>'+
+    '<div class="form-row" id="consent-hosp-row"><label>Client (health service or hospital)</label>'+comboPickerHtml("hospital","hospitalId","","","Type to search hospitals...")+
+      '<div class="tender-muted" style="margin-top:4px;">Record one consent per client, or choose "All clients".</div></div>'+
+    '<div class="two-col"><div class="form-row"><label>Date given</label><input type="date" name="date" value="'+todayISO()+'" required /></div>'+
+    '<div class="form-row"><label>How it was given</label><select name="method" required>'+CONSENT_METHODS.map(function(m){ return '<option>'+m+'</option>'; }).join("")+'</select></div></div>'+
+    '<div class="form-row"><label>Notes</label><input type="text" name="notes" placeholder="e.g. replied yes to my email of 12 Dec" /></div>'+
+    '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>'+
+  '</form>';
 }
 
 function renderDoctorSnapshotTab(d){
@@ -8623,6 +8804,12 @@ document.addEventListener("click", function(e){
     if (bfIds.length) openModal(bulkFolderModalHtml(bfIds));
   }
   else if (action === "open-job"){ nav("#/jobs/"+actEl.getAttribute("data-id")); }
+  else if (action === "open-cmp-edit"){ openModal(cmpEditModalHtml(actEl.getAttribute("data-doctor"), actEl.getAttribute("data-item"))); }
+  else if (action === "open-consent-add"){ openModal(consentAddModalHtml(actEl.getAttribute("data-doctor"))); }
+  else if (action === "revoke-consent"){
+    var rc = (state.consents||[]).filter(function(c){ return c.id === actEl.getAttribute("data-id"); })[0];
+    if (rc){ rc.revokedAt = todayISO(); sbUpdate("referral_consents", rc.id, { revoked_at: rc.revokedAt, updated_at: new Date().toISOString() }); toast("Consent marked as withdrawn."); render(); }
+  }
   else if (action === "open-add-job-sub"){ openModal(addJobSubModalHtml(actEl.getAttribute("data-id"))); }
   else if (action === "remove-job-sub"){
     var rsId = actEl.getAttribute("data-id");
@@ -9214,6 +9401,25 @@ document.addEventListener("submit", function(e){
     if (!fd.get("hospitalId")){ toast("Please pick a hospital from the search results."); return; }
     updateJob(form.getAttribute("data-id"), Object.assign({ title:fd.get("title"), hospitalId:fd.get("hospitalId"), specialty:fd.get("specialty"), subSpecialty:fd.get("subSpecialty"), jobType:fd.get("jobType"), description:fd.get("description"), startDate:fd.get("startDate"), endDate:fd.get("endDate"), city:fd.get("city"), region:fd.get("region"), status:fd.get("status"), recruiter:fd.get("recruiter"), recruiterUserId:fd.get("recruiterUserId"), rate:fd.get("rate"), dateOpened:fd.get("dateOpened") }, tenderFieldsFromForm(fd)));
     closeModal(); persist();
+  } else if (action === "submit-cmp"){
+    var cmDoc = form.getAttribute("data-doctor"), cmKey = form.getAttribute("data-item");
+    var cm = complianceItem(cmDoc, cmKey);
+    var isNewCm = !cm;
+    if (!cm){ cm = { id: uid("cmp"), doctorId: cmDoc, item: cmKey }; }
+    ["ref","issued","expiry","verified","conditions","notes","documentId"].forEach(function(k){ if (fd.has(k)) cm[k] = fd.get(k) || ""; });
+    if (fd.has("count")) cm.count = fd.get("count") === "" ? "" : +fd.get("count");
+    cm.na = !!fd.get("na");
+    if (isNewCm){ state.compliance = state.compliance || []; state.compliance.push(cm); sb.from("doctor_compliance").insert(complianceToRow(cm)).then(function(r){ if (r.error) toast("Couldn't save: " + r.error.message); }); }
+    else sbUpdate("doctor_compliance", cm.id, complianceToRow(cm));
+    closeModal(); toast("Saved."); render();
+  } else if (action === "submit-consent"){
+    var cnScope = fd.get("scope");
+    if (cnScope !== "All clients" && !fd.get("hospitalId")){ toast("Pick the client this consent covers, or choose All clients."); return; }
+    var cn = { id: uid("cons"), doctorId: form.getAttribute("data-doctor"), scope: cnScope, hospitalIds: cnScope === "All clients" ? [] : [fd.get("hospitalId")],
+      date: fd.get("date"), method: fd.get("method"), notes: fd.get("notes") || "", recordedBy: getViewerName() };
+    state.consents = state.consents || []; state.consents.push(cn);
+    sb.from("referral_consents").insert(consentToRow(cn)).then(function(r){ if (r.error) toast("Couldn't save: " + r.error.message); });
+    closeModal(); toast("Consent recorded."); render();
   } else if (action === "submit-add-job-sub"){
     if (!fd.get("doctorId")){ toast("Please pick a doctor from the search results."); return; }
     var sjId = form.getAttribute("data-job");
