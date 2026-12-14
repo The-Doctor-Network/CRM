@@ -427,6 +427,14 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .rep-print-head{margin:0 0 14px; font-size:13px; line-height:1.5;}
 @media (max-width:860px){ .kpi-grid{grid-template-columns:repeat(2,1fr);} }
 @media print{ .kpi-grid{grid-template-columns:repeat(3,1fr);} .table-wrap{overflow:visible !important;} .rep-table{font-size:8.5px; min-width:0 !important; width:100%; table-layout:auto;} .rep-table th, .rep-table td{padding:4px 5px !important; white-space:normal !important;} .rep-table th{font-size:7px; letter-spacing:0;} .rep-table .mono{font-size:8px;} .mtabs, .mnav-btn{display:none !important;} }
+.note-full{white-space:pre-wrap; background:var(--paper-100, #f6f6f2); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin:10px 0 4px; font-size:14px; line-height:1.5; max-height:40vh; overflow:auto;}
+.note-h3{font-size:13px; margin:16px 0 8px; text-transform:uppercase; letter-spacing:.05em; color:var(--ink-400);}
+.note-task{display:flex; gap:10px; align-items:flex-start; padding:9px 12px; border:1px solid var(--line); border-radius:10px; margin-bottom:6px; cursor:pointer; background:#fff; font-weight:400;}
+.note-task input.task-check{margin:1px 0 0; width:18px; height:18px; min-width:18px; flex:0 0 18px; padding:0; cursor:pointer;}
+.note-task-body{display:flex; flex-direction:column; gap:5px; align-items:flex-start;}
+.note-task.done .note-task-title{text-decoration:line-through; color:var(--ink-400);}
+.note-task-add{display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;}
+.note-task-add input[type=date]{padding:6px 8px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:13px;}
 .sub-check{border-radius:10px; padding:10px 14px; margin:6px 0 12px; font-size:13.5px;}
 .sub-check ul{margin:6px 0; padding-left:18px;}
 .sub-hard{background:#FDECEA; border:1px solid #F3B9B3; color:#7A1E16;}
@@ -3207,6 +3215,30 @@ function invoiceEmailBody(inv){
   }
   if (inv.notes){ lines.push(inv.notes); lines.push(""); }
   return lines.join("\n");
+}
+function findNote(id){ return state.notes.filter(function(n){ return n.id === id; })[0] || null; }
+function noteTask(n){ return n && n.taskId ? (state.tasks.filter(function(t){ return t.id === n.taskId; })[0] || null) : null; }
+// Click a note in Activity: see it in full, with its follow-up task (tick it off here) and any other open tasks on the same record.
+function noteModalHtml(n){
+  var linked = noteTask(n);
+  var others = state.tasks.filter(function(t){ return t.linkedType === n.linkedType && t.linkedId === n.linkedId && !t.done && (!linked || t.id !== linked.id); })
+    .sort(function(a,b){ return (a.dueDate||"") < (b.dueDate||"") ? -1 : 1; });
+  var row = function(t){
+    var today = todayISO(), cls = t.dueDate < today ? "over" : (t.dueDate === today ? "today" : "");
+    return '<label class="note-task'+(t.done?" done":"")+'"><input type="checkbox" class="task-check" data-action="toggle-task" data-id="'+t.id+'" '+(t.done?"checked":"")+' />'+
+      '<span class="note-task-body"><span class="note-task-title">'+escapeHtml(t.title)+'</span>'+
+      '<span class="due-chip '+(t.done?"":cls)+'">'+(t.done ? "Done" : "Due " + fmtDate(t.dueDate))+'</span></span></label>';
+  };
+  var html = '<div data-note-modal="'+escapeHtml(n.id)+'"><h2>Note</h2>'+
+    '<div class="email-meta">'+noteTypeBadgeHtml(n.noteType)+' &nbsp;'+fmtDate(n.date)+' &middot; '+escapeHtml(n.createdBy||"-")+'</div>'+
+    '<div class="note-full">'+escapeHtml(n.text)+'</div>'+
+    '<h3 class="note-h3">Follow-up task</h3>';
+  if (linked) html += row(linked);
+  else html += '<form data-action="submit-note-task" data-id="'+escapeHtml(n.id)+'" class="note-task-add"><span class="tender-muted">No follow-up task on this note.</span>'+
+    '<span style="display:flex;gap:8px;align-items:center;"><input type="date" name="dueDate" value="'+todayISO()+'" required /><button type="submit" class="btn btn-sm">Add follow-up</button></span></form>';
+  if (others.length) html += '<h3 class="note-h3">Other open tasks on this record</h3>'+others.map(row).join("");
+  html += '<div class="form-actions"><button type="button" class="btn btn-primary" data-action="close-modal">Close</button></div></div>';
+  return html;
 }
 function addNoteFull(linkedType, linkedId, opts){
   // A note's date always reflects when it was actually logged - it's a record, not something
@@ -6170,11 +6202,13 @@ function renderNotesTab(linkedType, linkedId){
   if (notes.length === 0){
     html += '<div class="empty" style="border:none;background:none;"><p>No notes yet.</p></div>';
   } else {
-    html += '<div class="table-wrap"><table><thead><tr><th>Note type</th><th>Note</th><th>Date</th><th>Created by</th></tr></thead><tbody>';
+    html += '<div class="table-wrap"><table><thead><tr><th>Note type</th><th>Note</th><th>Follow-up</th><th>Date</th><th>Created by</th></tr></thead><tbody>';
     notes.forEach(function(n){
-      html += '<tr>'+
+      var nt = noteTask(n);
+      html += '<tr class="clickable-row" data-action="open-note" data-id="'+escapeHtml(n.id)+'" title="Open this note">'+
         '<td>'+noteTypeBadgeHtml(n.noteType)+'</td>'+
         '<td>'+escapeHtml(n.text)+'</td>'+
+        '<td style="white-space:nowrap;">'+(nt ? (nt.done ? '<span class="tender-muted">Done</span>' : '<span class="due-chip '+(nt.dueDate < todayISO() ? "over" : (nt.dueDate === todayISO() ? "today" : ""))+'">'+fmtDate(nt.dueDate)+'</span>') : '<span class="tender-muted">-</span>')+'</td>'+
         '<td class="mono">'+fmtDate(n.date)+'</td>'+
         '<td>'+escapeHtml(n.createdBy||"-")+'</td>'+
       '</tr>';
@@ -9124,6 +9158,7 @@ document.addEventListener("click", function(e){
   else if (action === "report-csv"){ reportCsv(); }
   else if (action === "report-print"){ window.print(); }
   else if (action === "report-clear"){ uiFilters.reports = { from:"", to:"", client:"", region:"" }; render(); }
+  else if (action === "open-note"){ var onN = findNote(actEl.getAttribute("data-id")); if (onN) openModal(noteModalHtml(onN)); }
   else if (action === "open-cmp-edit"){ openModal(cmpEditModalHtml(actEl.getAttribute("data-doctor"), actEl.getAttribute("data-item"))); }
   else if (action === "open-consent-add"){ openModal(consentAddModalHtml(actEl.getAttribute("data-doctor"))); }
   else if (action === "revoke-consent"){
@@ -9356,8 +9391,14 @@ document.addEventListener("change", function(e){
     return;
   }
   if (e.target.getAttribute && e.target.getAttribute("data-action") === "toggle-task"){
+    var ttNoteEl = e.target.closest ? e.target.closest("[data-note-modal]") : null;
     toggleTask(e.target.getAttribute("data-id"));
     persist();
+    if (ttNoteEl){
+      var ttNote = findNote(ttNoteEl.getAttribute("data-note-modal"));
+      render(); if (ttNote) openModal(noteModalHtml(ttNote));
+      toast(e.target.checked ? "Task completed." : "Task reopened.");
+    }
     return;
   }
   var tAct = e.target.getAttribute ? e.target.getAttribute("data-action") : "";
@@ -9748,6 +9789,13 @@ document.addEventListener("submit", function(e){
           '<div class="form-actions"><button type="button" class="btn btn-primary" data-action="erase-done">Done</button></div>');
       });
     });
+  } else if (action === "submit-note-task"){
+    var ntNote = findNote(form.getAttribute("data-id")); if (!ntNote) return;
+    var ntTask = { id: uid("task"), title: ntNote.text, dueDate: fd.get("dueDate") || todayISO(), done: false,
+      linkedType: ntNote.linkedType, linkedId: ntNote.linkedId, noteId: ntNote.id, createdAt: Date.now() };
+    state.tasks.unshift(ntTask); ntNote.taskId = ntTask.id;
+    sbInsert("tasks", taskToRow(ntTask)).then(function(){ sbUpdate("notes", ntNote.id, { task_id: ntTask.id }); });
+    persist(); render(); openModal(noteModalHtml(ntNote)); toast("Follow-up task added.");
   } else if (action === "submit-cmp"){
     var cmDoc = form.getAttribute("data-doctor"), cmKey = form.getAttribute("data-item");
     var cm = complianceItem(cmDoc, cmKey);
