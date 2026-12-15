@@ -2410,8 +2410,12 @@ function rowToCampaignRecipient(r){
 
 function initAuth(){
   sb.auth.onAuthStateChange(function(event, session){
+    var prevUserId = currentUser ? currentUser.id : null, wasChecked = authChecked;
     currentUser = session ? session.user : null;
     authChecked = true;
+    // Supabase fires this again on every token refresh and every time the tab comes back into
+    // focus. Nothing has changed then, so don't redraw (a redraw wipes half-typed notes and forms).
+    if (wasChecked && currentUser && prevUserId === currentUser.id && (dataLoaded || dataLoading)) return;
     if (currentUser && !dataLoaded && !dataLoading){
       loadInitialData();
     } else if (!currentUser){
@@ -8138,7 +8142,12 @@ function openModal(html, size){
   overlay.id = "modal-overlay";
   var cls = size === "xl" ? " modal-xl" : (size ? " modal-wide" : "");
   overlay.innerHTML = '<div class="modal'+cls+'">'+html+'</div>';
-  overlay.addEventListener("click", function(e){ if (e.target === overlay) closeModal(); });
+  // Only close when the press AND release are both on the dimmed background, and nothing has been
+  // filled in yet (so dragging to select text, or a stray click, never throws away a half-filled form).
+  var downOnOverlay = false;
+  overlay.addEventListener("mousedown", function(e){ downOnOverlay = (e.target === overlay); });
+  overlay.addEventListener("input", function(){ overlay.setAttribute("data-touched", "1"); });
+  overlay.addEventListener("click", function(e){ if (e.target === overlay && downOnOverlay && !overlay.getAttribute("data-touched")) closeModal(); });
   document.body.appendChild(overlay);
 }
 function closeModal(){
@@ -8659,8 +8668,78 @@ function render(){
   else if (key === "invoices"){ body = renderInvoicesList(); }
   else if (key === "settings"){ body = renderSettings(); }
   else { body = renderHome(); key = "home"; }
+  var draft = (lastRenderHash === location.hash) ? snapshotDraftFields(app) : null;
+  lastRenderHash = location.hash;
   app.innerHTML = renderShell(body, key);
+  if (draft) restoreDraftFields(app, draft);
 }
+
+/* ---------- keep half-typed forms when the page redraws ---------- */
+// Any field the user has typed in (inside a form on the page) is marked data-dirty. When the page
+// redraws on the same screen, those values are put back, along with the cursor. Submitting a form
+// clears the marks so the form comes back empty after a save.
+var lastRenderHash = null;
+function draftFieldKey(root, el){
+  var form = el.form || (el.closest ? el.closest("form") : null);
+  if (!form || !root.contains(form)) return null;
+  var sig = (form.getAttribute("data-action")||"") + "|" + (form.getAttribute("data-id")||"");
+  var forms = Array.prototype.filter.call(root.querySelectorAll("form"), function(f){
+    return ((f.getAttribute("data-action")||"") + "|" + (f.getAttribute("data-id")||"")) === sig; });
+  var fname = el.name || el.id; if (!fname) return null;
+  var same = Array.prototype.filter.call(form.elements, function(x){ return (x.name || x.id) === fname; });
+  return sig + "#" + forms.indexOf(form) + "::" + fname + "#" + same.indexOf(el);
+}
+function snapshotDraftFields(root){
+  var out = { fields: {}, focus: null };
+  Array.prototype.forEach.call(root.querySelectorAll("form [data-dirty]"), function(el){
+    if (el.type === "file") return;
+    var k = draftFieldKey(root, el); if (!k) return;
+    out.fields[k] = (el.type === "checkbox" || el.type === "radio") ? { checked: el.checked } : { value: el.value };
+  });
+  var a = document.activeElement;
+  if (a && root.contains(a) && a.getAttribute && a.getAttribute("data-dirty")){
+    var fk = draftFieldKey(root, a);
+    if (fk){ out.focus = { key: fk, start: null, end: null, top: a.scrollTop }; try { out.focus.start = a.selectionStart; out.focus.end = a.selectionEnd; } catch(err){} }
+  }
+  return (Object.keys(out.fields).length || out.focus) ? out : null;
+}
+function restoreDraftFields(root, draft){
+  var els = {};
+  Array.prototype.forEach.call(root.querySelectorAll("form input, form textarea, form select"), function(el){
+    var k = draftFieldKey(root, el); if (k && (draft.fields[k] || (draft.focus && draft.focus.key === k))) els[k] = el;
+  });
+  // tick boxes first, so anything they reveal (e.g. the follow-up date) is showing before its value goes back
+  Object.keys(els).forEach(function(k){
+    var el = els[k], v = draft.fields[k]; if (!v || v.checked === undefined) return;
+    el.setAttribute("data-dirty", "1");
+    if (el.checked !== v.checked){
+      el.checked = v.checked;
+      if (el.id === "note-create-task" || (el.classList && (el.classList.contains("qv-note-create-task") || el.classList.contains("cr-note-create-task")))){
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+  });
+  Object.keys(els).forEach(function(k){
+    var el = els[k], v = draft.fields[k]; if (!v || v.value === undefined) return;
+    el.value = v.value; el.setAttribute("data-dirty", "1");
+  });
+  if (draft.focus && els[draft.focus.key]){
+    var f = els[draft.focus.key];
+    try { f.focus({ preventScroll: true }); if (draft.focus.start !== null && f.setSelectionRange) f.setSelectionRange(draft.focus.start, draft.focus.end); f.scrollTop = draft.focus.top || 0; } catch(err){}
+  }
+}
+function markDraftField(e){
+  var el = e.target;
+  if (!e.isTrusted || !el || !el.closest || !el.form) return;
+  if (el.getAttribute("data-filter-field") || !el.closest("#app")) return;
+  el.setAttribute("data-dirty", "1");
+}
+document.addEventListener("input", markDraftField, true);
+document.addEventListener("change", markDraftField, true);
+document.addEventListener("submit", function(e){
+  if (!e.target || !e.target.querySelectorAll) return;
+  Array.prototype.forEach.call(e.target.querySelectorAll("[data-dirty]"), function(el){ el.removeAttribute("data-dirty"); });
+}, true);
 
 /* ---------- events ---------- */
 
