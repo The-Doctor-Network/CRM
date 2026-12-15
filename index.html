@@ -563,6 +563,9 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .task-meta{font-size:12px; color:var(--ink-400); margin-top:2px; display:flex; gap:8px; flex-wrap:wrap;}
 .task-meta a{color:var(--ink-600); text-decoration:none; border-bottom:1px dotted var(--line);}
 .due-chip{font-family:"IBM Plex Mono",monospace; font-size:11px; padding:2px 6px; border-radius:5px; background:var(--paper-100); color:var(--ink-600);}
+button.due-chip.due-edit{border:none; cursor:pointer;}
+button.due-chip.due-edit:hover{outline:1.5px solid currentColor; outline-offset:1px;}
+.task-date-input{font-family:inherit; font-size:12px; padding:2px 6px; border:1px solid var(--ink-400); border-radius:5px; background:#fff;}
 .due-chip.today{background:var(--amber-100); color:var(--amber-600);}
 .due-chip.over{background:var(--rust-100); color:var(--rust-600);}
 .task-row.done .task-title{text-decoration:line-through; color:var(--ink-400);}
@@ -5686,7 +5689,8 @@ function taskRowHtml(t, today){
     '<input type="checkbox" class="task-check" data-action="toggle-task" data-id="'+t.id+'" '+(t.done?"checked":"")+' />'+
     '<div class="task-body">'+
       '<div class="task-title">'+escapeHtml(t.title)+'</div>'+
-      '<div class="task-meta"><span class="due-chip '+chipCls+'">'+fmtDate(t.dueDate)+'</span>'+
+      '<div class="task-meta">'+((t.done || t.linkedType === "doctor_birthday") ? '<span class="due-chip '+chipCls+'">'+fmtDate(t.dueDate)+'</span>' :
+        '<button type="button" class="due-chip due-edit '+chipCls+'" data-action="edit-task-date" data-id="'+t.id+'" data-date="'+escapeHtml(t.dueDate||"")+'" title="Click to change the date">'+fmtDate(t.dueDate)+'</button>')+
       (label ? '<a href="'+href+'">'+escapeHtml(label)+'</a>' : '')+
       '</div>'+
     '</div>'+
@@ -8661,6 +8665,18 @@ function render(){
 /* ---------- events ---------- */
 
 document.addEventListener("click", function(e){
+  var tdBtn = e.target.closest ? e.target.closest('[data-action="edit-task-date"]') : null;
+  if (tdBtn){
+    var tdIn = document.createElement("input");
+    tdIn.type = "date"; tdIn.className = "task-date-input"; tdIn.value = tdBtn.getAttribute("data-date") || "";
+    tdIn.setAttribute("data-action", "set-task-date"); tdIn.setAttribute("data-id", tdBtn.getAttribute("data-id"));
+    tdIn.addEventListener("blur", function(){ setTimeout(function(){ if (tdIn.isConnected && !tdIn.getAttribute("data-saved")) render(); }, 150); });
+    tdIn.addEventListener("keydown", function(ev){ if (ev.key === "Escape"){ tdIn.setAttribute("data-saved","1"); render(); } });
+    tdBtn.parentNode.replaceChild(tdIn, tdBtn);
+    tdIn.focus();
+    try { if (tdIn.showPicker) tdIn.showPicker(); } catch(err){}
+    return;
+  }
   var menuBtn = document.getElementById("new-menu-btn");
   var menu = document.getElementById("new-menu");
   if (menuBtn && menu){
@@ -9427,6 +9443,19 @@ document.addEventListener("change", function(e){
     return;
   }
   var tAct = e.target.getAttribute ? e.target.getAttribute("data-action") : "";
+  if (tAct === "set-task-date"){
+    var sdVal = e.target.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sdVal) || sdVal < "2000-01-01") return;
+    var sdTask = state.tasks.filter(function(x){ return x.id === e.target.getAttribute("data-id"); })[0];
+    e.target.setAttribute("data-saved", "1");
+    if (sdTask && sdTask.dueDate !== sdVal){
+      sdTask.dueDate = sdVal;
+      sbUpdate("tasks", sdTask.id, { due_date: sdVal });
+      toast("Task moved to " + fmtDate(sdVal) + ".");
+    }
+    persist();
+    return;
+  }
   if (tAct === "report-filter"){ uiFilters.reports[e.target.getAttribute("data-key")] = e.target.value; render(); return; }
   if (tAct === "change-job-sub-status"){
     var cx = (state.jobSubmissions||[]).filter(function(x){ return x.id === e.target.getAttribute("data-id"); })[0];
