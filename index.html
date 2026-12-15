@@ -3230,7 +3230,7 @@ function noteModalHtml(n){
     var today = todayISO(), cls = t.dueDate < today ? "over" : (t.dueDate === today ? "today" : "");
     return '<label class="note-task'+(t.done?" done":"")+'"><input type="checkbox" class="task-check" data-action="toggle-task" data-id="'+t.id+'" '+(t.done?"checked":"")+' />'+
       '<span class="note-task-body"><span class="note-task-title">'+escapeHtml(t.title)+'</span>'+
-      '<span class="due-chip '+(t.done?"":cls)+'">'+(t.done ? "Done" : "Due " + fmtDate(t.dueDate))+'</span></span></label>';
+      (t.done ? '<span class="due-chip">Done</span>' : '<button type="button" class="due-chip due-edit '+cls+'" data-action="edit-task-date" data-id="'+t.id+'" data-date="'+escapeHtml(t.dueDate||"")+'" title="Click to change the date">Due '+fmtDate(t.dueDate)+'</button>')+'</span></label>';
   };
   var html = '<div data-note-modal="'+escapeHtml(n.id)+'"><h2>Note</h2>'+
     '<div class="email-meta">'+noteTypeBadgeHtml(n.noteType)+' &nbsp;'+fmtDate(n.date)+' &middot; '+escapeHtml(n.createdBy||"-")+'</div>'+
@@ -8670,8 +8670,13 @@ document.addEventListener("click", function(e){
     var tdIn = document.createElement("input");
     tdIn.type = "date"; tdIn.className = "task-date-input"; tdIn.value = tdBtn.getAttribute("data-date") || "";
     tdIn.setAttribute("data-action", "set-task-date"); tdIn.setAttribute("data-id", tdBtn.getAttribute("data-id"));
-    tdIn.addEventListener("blur", function(){ setTimeout(function(){ if (tdIn.isConnected && !tdIn.getAttribute("data-saved")) render(); }, 150); });
-    tdIn.addEventListener("keydown", function(ev){ if (ev.key === "Escape"){ tdIn.setAttribute("data-saved","1"); render(); } });
+    var tdNoteEl = tdBtn.closest("[data-note-modal]");
+    var tdBack = function(){
+      var tdNote = tdNoteEl ? findNote(tdNoteEl.getAttribute("data-note-modal")) : null;
+      if (tdNote) openModal(noteModalHtml(tdNote)); else render();
+    };
+    tdIn.addEventListener("blur", function(){ setTimeout(function(){ if (tdIn.isConnected && !tdIn.getAttribute("data-saved")) tdBack(); }, 150); });
+    tdIn.addEventListener("keydown", function(ev){ if (ev.key === "Escape"){ ev.stopPropagation(); tdIn.setAttribute("data-saved","1"); tdBack(); } });
     tdBtn.parentNode.replaceChild(tdIn, tdBtn);
     tdIn.focus();
     try { if (tdIn.showPicker) tdIn.showPicker(); } catch(err){}
@@ -9453,7 +9458,10 @@ document.addEventListener("change", function(e){
       sbUpdate("tasks", sdTask.id, { due_date: sdVal });
       toast("Task moved to " + fmtDate(sdVal) + ".");
     }
+    var sdNoteEl = e.target.closest ? e.target.closest("[data-note-modal]") : null;
+    var sdNote = sdNoteEl ? findNote(sdNoteEl.getAttribute("data-note-modal")) : null;
     persist();
+    if (sdNote) openModal(noteModalHtml(sdNote));
     return;
   }
   if (tAct === "report-filter"){ uiFilters.reports[e.target.getAttribute("data-key")] = e.target.value; render(); return; }
