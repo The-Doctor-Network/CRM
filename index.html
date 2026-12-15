@@ -3538,20 +3538,45 @@ function navItem(hash, label, active, icon, count){
     (count !== undefined && count !== null ? '<span class="nav-count">'+count+'</span>' : '')+'</a>';
 }
 
+function searchDigits(v){
+  var d = String(v||"").replace(/\D/g,"");
+  if (d.length >= 11 && d.indexOf("61") === 0) d = "0" + d.slice(2);
+  return d;
+}
+// Sidebar search: matches on name, email or phone number (spaces, +61 and brackets are ignored).
 function searchIndex(q){
-  q = q.toLowerCase();
+  q = String(q||"").trim().toLowerCase();
   if (!q) return [];
-  var out = [];
+  var qd = /[a-z@]/.test(q) ? "" : searchDigits(q);
+  if (qd.length < 3) qd = "";
+  var qdBare = qd.replace(/^0/, "");
+  var byName = [], byOther = [];
+  function check(kind, label, href, emails, phones, hideEmail){
+    if (!label) label = "(no name)";
+    if (label.toLowerCase().indexOf(q) >= 0){ byName.push({kind:kind, label:label, href:href}); return; }
+    var i, e, pd;
+    for (i = 0; i < emails.length; i++){
+      e = String(emails[i]||"");
+      if (e && e.toLowerCase().indexOf(q) >= 0){ byOther.push({kind:kind, label:label, href:href, sub: hideEmail ? "Email match" : e}); return; }
+    }
+    if (qd){
+      for (i = 0; i < phones.length; i++){
+        if (!phones[i]) continue;
+        pd = searchDigits(phones[i]);
+        if (pd && (pd.indexOf(qd) >= 0 || (qdBare.length >= 3 && pd.indexOf(qdBare) >= 0))){ byOther.push({kind:kind, label:label, href:href, sub:String(phones[i])}); return; }
+      }
+    }
+  }
   state.doctors.forEach(function(d){
-    if ((d.name||"").toLowerCase().indexOf(q) >= 0){ out.push({kind:"Doctor", label:d.name, href:"#/doctors/"+d.id}); }
+    check("Doctor", d.name, "#/doctors/"+d.id, [d.email].concat(d.altEmails||[]), [d.mobile, d.phone], !!d.emailBlocked);
   });
   state.hospitals.forEach(function(h){
-    if ((h.name||"").toLowerCase().indexOf(q) >= 0){ out.push({kind:"Hospital", label:h.name, href:"#/hospitals/"+h.id}); }
+    check("Hospital", h.name, "#/hospitals/"+h.id, [h.contactEmail], [h.contactPhone], false);
   });
   state.clients.forEach(function(c){
-    if ((c.name||"").toLowerCase().indexOf(q) >= 0){ out.push({kind:"Client", label:c.name, href:"#/clients/"+c.id}); }
+    check("Client", c.name, "#/clients/"+c.id, [c.email], [c.mobile, c.phone], false);
   });
-  return out.slice(0,8);
+  return byName.concat(byOther).slice(0,8);
 }
 
 function renderShell(bodyHtml, activeKey){
@@ -3565,7 +3590,7 @@ function renderShell(bodyHtml, activeKey){
     '<div class="rail">'+
       '<a class="rail-brand" href="#/home" aria-label="Overview">'+TDN_LOGO_HTML+'</a>'+
       '<div class="side-search">'+
-        '<input type="text" id="side-search-input" placeholder="Search doctors, hospitals, clients..." autocomplete="off" />'+
+        '<input type="text" id="side-search-input" placeholder="Search name, email or phone..." autocomplete="off" />'+
         '<div class="side-results" id="side-results"></div>'+
       '</div>'+
       '<div class="nav">'+
@@ -9641,7 +9666,7 @@ document.addEventListener("input", function(e){
     var box = document.getElementById("side-results");
     if (!e.target.value){ box.classList.remove("open"); return; }
     if (matches.length === 0){ box.innerHTML = '<div class="none">No matches.</div>'; }
-    else { box.innerHTML = matches.map(function(m){ return '<a href="'+m.href+'">'+escapeHtml(m.label)+'<span class="kind">'+m.kind+'</span></a>'; }).join(""); }
+    else { box.innerHTML = matches.map(function(m){ return '<a href="'+m.href+'">'+escapeHtml(m.label)+'<span class="kind">'+m.kind+'</span>'+(m.sub ? '<span class="sub" style="display:block;font-size:12px;opacity:.65;margin-top:2px;">'+escapeHtml(m.sub)+'</span>' : '')+'</a>'; }).join(""); }
     box.classList.add("open");
     return;
   }
