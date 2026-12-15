@@ -563,6 +563,12 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .task-meta{font-size:12px; color:var(--ink-400); margin-top:2px; display:flex; gap:8px; flex-wrap:wrap;}
 .task-meta a{color:var(--ink-600); text-decoration:none; border-bottom:1px dotted var(--line);}
 .due-chip{font-family:"IBM Plex Mono",monospace; font-size:11px; padding:2px 6px; border-radius:5px; background:var(--paper-100); color:var(--ink-600);}
+.dictate-btn{display:inline-flex; align-items:center; gap:5px; margin-top:5px; padding:3px 9px; font:inherit; font-size:12px; font-weight:600; color:var(--ink-600,#555); background:#fff; border:1px solid var(--line,#ddd); border-radius:999px; cursor:pointer;}
+.dictate-btn:hover{border-color:currentColor;}
+.dictate-btn svg{width:13px; height:13px;}
+.dictate-btn.on{color:#fff; background:#d6336c; border-color:#d6336c; animation:dictate-pulse 1.2s ease-in-out infinite;}
+@keyframes dictate-pulse{50%{opacity:.65;}}
+@media print{.dictate-btn{display:none !important;}}
 button.due-chip.due-edit{border:none; cursor:pointer;}
 button.due-chip.due-edit:hover{outline:1.5px solid currentColor; outline-offset:1px;}
 .task-date-input{font-family:inherit; font-size:12px; padding:2px 6px; border:1px solid var(--ink-400); border-radius:5px; background:#fff;}
@@ -8740,6 +8746,88 @@ document.addEventListener("submit", function(e){
   if (!e.target || !e.target.querySelectorAll) return;
   Array.prototype.forEach.call(e.target.querySelectorAll("[data-dirty]"), function(el){ el.removeAttribute("data-dirty"); });
 }, true);
+
+/* ---------- dictation (speak instead of type) ---------- */
+// Adds a "Dictate" button under every text box. Uses the browser's built-in speech recognition
+// (Chrome, Edge, Safari). Text is added to whatever is already in the box; nothing is saved until
+// the form is saved as normal.
+var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+var dictation = null; // { rec, ta, btn, base }
+var DICTATE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></svg>';
+function dictateBtnLabel(btn, on){
+  btn.classList.toggle("on", !!on);
+  btn.innerHTML = DICTATE_ICON + (on ? "Listening... click to stop" : "Dictate");
+}
+function addDictateButtons(root){
+  if (!SpeechRec || !root || !root.querySelectorAll) return;
+  Array.prototype.forEach.call(root.querySelectorAll("textarea"), function(ta){
+    if (ta.readOnly || ta.disabled) return;
+    var nx = ta.nextElementSibling;
+    if (nx && nx.classList && nx.classList.contains("dictate-btn")) return;
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "dictate-btn"; b.title = "Speak and it types for you";
+    dictateBtnLabel(b, false);
+    ta.parentNode.insertBefore(b, ta.nextSibling);
+  });
+}
+function stopDictation(){
+  if (!dictation) return;
+  var d = dictation; dictation = null;
+  try { d.rec.onresult = null; d.rec.onend = null; d.rec.onerror = null; d.rec.stop(); } catch(err){}
+  if (d.btn && d.btn.isConnected) dictateBtnLabel(d.btn, false);
+}
+function dictationText(base, spoken){
+  spoken = String(spoken||"").replace(/\s+/g, " ").trim();
+  if (!spoken) return base;
+  if (!base || /[.!?]\s*$/.test(base) || /\n\s*$/.test(base)) spoken = spoken.charAt(0).toUpperCase() + spoken.slice(1);
+  return base + (base && !/\s$/.test(base) ? " " : "") + spoken;
+}
+function startDictation(ta, btn){
+  stopDictation();
+  var rec = new SpeechRec();
+  rec.lang = "en-AU"; rec.continuous = true; rec.interimResults = true;
+  var d = { rec: rec, ta: ta, btn: btn, base: ta.value };
+  rec.onresult = function(ev){
+    if (dictation !== d) return;
+    if (!d.ta.isConnected){ stopDictation(); return; }
+    var interim = "";
+    for (var i = ev.resultIndex; i < ev.results.length; i++){
+      var t = ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) d.base = dictationText(d.base, t); else interim += t;
+    }
+    d.ta.value = dictationText(d.base, interim);
+    d.ta.scrollTop = d.ta.scrollHeight;
+    if (d.ta.form && d.ta.closest("#app")) d.ta.setAttribute("data-dirty", "1");
+    var ov = d.ta.closest("#modal-overlay"); if (ov) ov.setAttribute("data-touched", "1");
+    d.ta.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  rec.onerror = function(ev){
+    if (dictation !== d) return;
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") toast("Microphone is blocked. Allow microphone access for this site in your browser, then try again.");
+    else if (ev.error === "audio-capture") toast("No microphone found.");
+    else if (ev.error !== "no-speech" && ev.error !== "aborted") toast("Dictation stopped (" + ev.error + ").");
+  };
+  rec.onend = function(){ if (dictation === d){ dictation = null; if (btn.isConnected) dictateBtnLabel(btn, false); } };
+  try { rec.start(); } catch(err){ toast("Couldn't start dictation."); return; }
+  dictation = d;
+  dictateBtnLabel(btn, true);
+  ta.focus();
+}
+document.addEventListener("click", function(e){
+  var b = e.target.closest ? e.target.closest(".dictate-btn") : null;
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  var ta = b.previousElementSibling;
+  if (!ta || ta.tagName !== "TEXTAREA") return;
+  if (dictation && dictation.btn === b) stopDictation(); else startDictation(ta, b);
+}, true);
+document.addEventListener("submit", function(){ stopDictation(); }, true);
+if (SpeechRec && window.MutationObserver){
+  new MutationObserver(function(){
+    addDictateButtons(document.body);
+    if (dictation && !dictation.ta.isConnected) stopDictation();
+  }).observe(document.body, { childList: true, subtree: true });
+}
 
 /* ---------- events ---------- */
 
