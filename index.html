@@ -2221,7 +2221,7 @@ function placementToRow(p){
     recruiter_user_id: p.recruiterUserId||null,
     margin_type: p.marginType||null, margin_percent: numOrNull(p.marginPercent), invoice_frequency: p.invoiceFrequency||null,
     client_payment_terms_days: numOrNull(p.clientPaymentTermsDays), hours_per_day: numOrNull(p.hoursPerDay),
-    perm_salary: numOrNull(p.permSalary), perm_fee_percent: numOrNull(p.permFeePercent),
+    perm_salary: numOrNull(p.permSalary), perm_fee_percent: numOrNull(p.permFeePercent), perm_flat_fee: numOrNull(p.permFlatFee),
     booking_route: p.bookingRoute||null, split_agency_name: p.splitAgencyName||null, tdn_split_percent: numOrNull(p.tdnSplitPercent),
     second_recruiter_user_id: p.secondRecruiterUserId||null, second_recruiter_percent: numOrNull(p.secondRecruiterPercent),
     travel_notes: p.travelNotes||null, oncall_notes: p.oncallNotes||null, vehicle_notes: p.vehicleNotes||null, accommodation_notes: p.accommodationNotes||null,
@@ -2257,7 +2257,7 @@ function rowToPlacement(r){
     recruiterUserId: r.recruiter_user_id||"",
     marginType: r.margin_type||"", marginPercent: numStr(r.margin_percent), invoiceFrequency: r.invoice_frequency||"",
     clientPaymentTermsDays: numStr(r.client_payment_terms_days), hoursPerDay: numStr(r.hours_per_day),
-    permSalary: numStr(r.perm_salary), permFeePercent: numStr(r.perm_fee_percent),
+    permSalary: numStr(r.perm_salary), permFeePercent: numStr(r.perm_fee_percent), permFlatFee: numStr(r.perm_flat_fee),
     bookingRoute: r.booking_route||"", splitAgencyName: r.split_agency_name||"", tdnSplitPercent: numStr(r.tdn_split_percent),
     secondRecruiterUserId: r.second_recruiter_user_id||"", secondRecruiterPercent: numStr(r.second_recruiter_percent),
     travelNotes: r.travel_notes||"", oncallNotes: r.oncall_notes||"", vehicleNotes: r.vehicle_notes||"", accommodationNotes: r.accommodation_notes||"",
@@ -2874,7 +2874,7 @@ var PLACEMENT_FIELD_KEYS = [
   "status","applicantStatus","jobStatusLabel",
   "placementSummary","termsFileName","recruiter","recruiterUserId",
   "travelNotes","oncallNotes","vehicleNotes","accommodationNotes","agencyFeeText","clientContactName","clientContactEmail",
-  "marginType","marginPercent","invoiceFrequency","clientPaymentTermsDays","hoursPerDay","permSalary","permFeePercent","bookingRoute","splitAgencyName","tdnSplitPercent","secondRecruiterUserId","secondRecruiterPercent"
+  "marginType","marginPercent","invoiceFrequency","clientPaymentTermsDays","hoursPerDay","permSalary","permFeePercent","permFlatFee","bookingRoute","splitAgencyName","tdnSplitPercent","secondRecruiterUserId","secondRecruiterPercent"
 ];
 function placementFromData(data){
   var p = {};
@@ -4594,7 +4594,11 @@ function placementInvoiceFrequency(p){
   if (p.timesheetFrequency === "Custom" && revNum(p.timesheetFrequencyCustomDays)) return "Every " + Math.round(revNum(p.timesheetFrequencyCustomDays)) + " days";
   return "Weekly";
 }
+function permFeeIsFlat(p){ var f = revNum(p.permFlatFee); return f !== null && f > 0; }
+function permFeeLabel(p){ return permFeeIsFlat(p) ? "flat fee" : (p.permFeePercent||"") + "% of salary"; }
+// A flat fee, when entered, is used instead of salary x fee %.
 function placementPermFee(p){
+  if (permFeeIsFlat(p)) return revNum(p.permFlatFee);
   var s = revNum(p.permSalary), pct = revNum(p.permFeePercent);
   if (s === null || pct === null) return null;
   return s * pct / 100;
@@ -4659,7 +4663,7 @@ function placementRevenueItems(p){
     if (!items.length){
       var fee = placementPermFee(p);
       if (fee !== null && p.startDate){
-        push({ label: "Placement fee (" + (p.permFeePercent||"") + "% of salary)", stage: "Projected", projectedLate: p.startDate < today,
+        push({ label: "Placement fee (" + permFeeLabel(p) + ")", stage: "Projected", projectedLate: p.startDate < today,
           date: isoAddDays(p.startDate, terms), gross: fee, invoiceDate: p.startDate });
       }
     }
@@ -4832,7 +4836,7 @@ function renderRevenueTracker(){
     var rates = isPermPlacement(p) ? (p.permSalary ? fmtMoney0(revNum(p.permSalary))+' salary' : "-") :
       ((p.candidateRate ? 'Dr '+fmtMoney0(revNum(p.candidateRate))+unit : "") + (placementClientRatePerUnit(p) !== null ? '<div class="folder-last-note">Client '+fmtMoney0(placementClientRatePerUnit(p))+unit+'</div>' : ""));
     var mu = placementMarginPerUnit(p);
-    var marginTxt = isPermPlacement(p) ? (p.permFeePercent ? escapeHtml(p.permFeePercent)+'% fee' : "-") :
+    var marginTxt = isPermPlacement(p) ? (permFeeIsFlat(p) ? fmtMoney0(revNum(p.permFlatFee))+' flat fee' : (p.permFeePercent ? escapeHtml(p.permFeePercent)+'% fee' : "-")) :
       (mu === null ? '<span class="due-chip over">Rates missing</span>' : fmtMoney0(mu)+unit+(p.marginType===MARGIN_TYPES[0] && p.marginPercent ? '<div class="folder-last-note">'+escapeHtml(p.marginPercent)+'% of pay</div>' : '<div class="folder-last-note">All-inclusive</div>'));
     html += '<tr data-action="open-placement" data-id="'+p.id+'">'+
       '<td class="name">'+escapeHtml(doc?doc.name:"-")+'</td>'+
@@ -4891,6 +4895,7 @@ function placementRevenueFormHtml(p){
         '<div class="form-row"><label>Doctor\'s annual salary</label><input type="number" step="1" min="0" name="permSalary" value="'+escapeHtml(p.permSalary)+'" /></div>'+
         '<div class="form-row"><label>Placement fee % of salary</label><input type="number" step="0.01" min="0" name="permFeePercent" value="'+escapeHtml(p.permFeePercent)+'" placeholder="e.g. 20" /></div>'+
       '</div>'+
+      '<div class="form-row"><label>Or a flat placement fee ($, ex GST)</label><input type="number" step="1" min="0" name="permFlatFee" value="'+escapeHtml(p.permFlatFee||"")+'" placeholder="e.g. 15000" /><div style="font-size:12px;color:var(--ink-400);margin-top:3px;">If filled in, this is used instead of salary x fee %.</div></div>'+
     '</div>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Client payment terms (days)</label><input type="number" step="1" min="0" name="clientPaymentTermsDays" value="'+escapeHtml(terms)+'" /><div style="font-size:12px;color:var(--ink-400);margin-top:4px;">When we expect to be paid, used for projections. Most hospitals pay on 30 days.</div></div>'+
@@ -4915,7 +4920,7 @@ function placementRevenueFormHtml(p){
 function placementPreviewText(p){
   if (p.placementType === "Permanent"){
     var fee = placementPermFee(p);
-    return fee === null ? "Add salary and fee %." : "Placement fee " + fmtMoney(fee) + " ex GST";
+    return fee === null ? "Add salary and fee %, or a flat fee." : "Placement fee " + fmtMoney(fee) + " ex GST" + (permFeeIsFlat(p) ? " (flat fee)" : "");
   }
   var m = placementMarginPerUnit(p), c = placementClientRatePerUnit(p), perDay = placementMarginPerDay(p);
   if (m === null) return "Add the doctor's rate and margin.";
@@ -4931,7 +4936,7 @@ function refreshPlacementFormRevenue(form){
   var p = { placementType:get("placementType"), rateType:get("rateType"), clientRate:get("clientRate"), candidateRate:get("candidateRate"),
     marginType:get("marginType"), marginPercent:get("marginPercent"), hoursPerDay:get("hoursPerDay"), startTime:get("startTime"), endTime:get("endTime"),
     daysPerWeek:get("daysPerWeek"), daysOfWeek: Array.prototype.map.call(form.querySelectorAll('[name="daysOfWeek"]:checked'), function(e){ return e.value; }),
-    permSalary:get("permSalary"), permFeePercent:get("permFeePercent"), bookingRoute:get("bookingRoute"), tdnSplitPercent:get("tdnSplitPercent") };
+    permSalary:get("permSalary"), permFeePercent:get("permFeePercent"), permFlatFee:get("permFlatFee"), bookingRoute:get("bookingRoute"), tdnSplitPercent:get("tdnSplitPercent") };
   var perm = p.placementType === "Permanent";
   form.querySelectorAll(".rev-form-locum").forEach(function(el){ el.hidden = perm; });
   form.querySelectorAll(".rev-form-perm").forEach(function(el){ el.hidden = !perm; });
@@ -7566,7 +7571,7 @@ function renderPlacementDetailsTab(p, doc, hosp){
     fieldItemHtml("Margin type", isPermPlacement(p) ? "Placement fee" : (p.marginType || MARGIN_TYPES[1]) + (p.marginType===MARGIN_TYPES[0] && p.marginPercent ? " ("+p.marginPercent+"%)" : ""), p.id)+
     fieldItemHtml("Net margin", fmtMoney(netMargin), null)+
     fieldItemHtml("Weekly margin", fmtMoney(weeklyMargin), null)+
-    (isPermPlacement(p) ? fieldItemHtml("Salary", fmtMoney(p.permSalary), p.id)+fieldItemHtml("Fee", p.permFeePercent ? p.permFeePercent+"% ("+fmtMoney(placementPermFee(p))+")" : "", p.id) : fieldItemHtml("Invoicing", placementInvoiceFrequency(p), p.id))+
+    (isPermPlacement(p) ? fieldItemHtml("Salary", fmtMoney(p.permSalary), p.id)+fieldItemHtml("Fee", permFeeIsFlat(p) ? fmtMoney(placementPermFee(p))+" flat fee" : (p.permFeePercent ? p.permFeePercent+"% ("+fmtMoney(placementPermFee(p))+")" : ""), p.id) : fieldItemHtml("Invoicing", placementInvoiceFrequency(p), p.id))+
     fieldItemHtml("Client terms", placementTermsDays(p)+" days", p.id)+
     fieldItemHtml("Booking route", (p.bookingRoute || BOOKING_ROUTES[0]) + (isSplitRoute(p) ? " - " + (p.splitAgencyName||"agency") + ", " + (p.tdnSplitPercent||50) + "% to TDN" : ""), p.id, true)+
   '</div></div>';
