@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import * as nsw from "./forms.ts";
 import * as pay from "./payment.ts";
+import * as custom from "./custom.ts";
 
 // Form sets: each pack's form_set picks one. Same interface in every module.
 const SETS: Record<string, any> = { [nsw.FORM_SET_ID]: nsw, [pay.FORM_SET_ID]: pay };
@@ -131,7 +132,7 @@ Deno.serve(async (req: Request) => {
   const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
   const { data: pack } = await admin.from("credentialing_packs").select("*").eq("token", token).maybeSingle();
   if (!pack) return json({ error: "This link is invalid or has been replaced. Please ask The Doctor Network for a new one." }, 404);
-  const S = SETS[pack.form_set];
+  const S: any = pack.form_set === custom.FORM_SET_ID ? custom.makeSet(pack) : SETS[pack.form_set];
   if (!S) return json({ error: "This link isn't set up correctly. Please contact The Doctor Network." }, 500);
   const { SCHEMA, ALL_FIELDS, FORMS, validate, buildPdfs, META } = S;
 
@@ -152,18 +153,32 @@ Deno.serve(async (req: Request) => {
 
   const { data: doc } = await admin.from("doctors").select("id, name, first_name, email").eq("id", pack.doctor_id).maybeSingle();
   const firstName = doc?.first_name || String(doc?.name || "").split(/\s+/)[0] || "";
-  const values = () => ({ ...(pack.prefill || {}), ...(pack.answers || {}) });
+  // keys starting with "_" (e.g. a custom pack's definition) never go to the browser
+  const strip = (o: any) => Object.fromEntries(Object.entries(o || {}).filter(([k]) => !k.startsWith("_")));
+  const values = () => strip({ ...(pack.prefill || {}), ...(pack.answers || {}) });
+  const fetcher = S.fromStorage
+    ? async (p: string) => { const { data, error } = await admin.storage.from("documents").download(p); if (error || !data) throw error || new Error("form missing"); return new Uint8Array(await data.arrayBuffer()); }
+    : fetchForm;
   const action = String(body.action || "load");
 
   if (action === "load"){
     if (!pack.opened_at) await admin.from("credentialing_packs").update({ opened_at: new Date().toISOString(), status: pack.status === "sent" ? "opened" : pack.status }).eq("id", pack.id);
     return json({
       status: pack.status, title: pack.title, client: pack.client, firstName,
-      schema: SCHEMA, values: values(), prefill: pack.prefill || {},
+      schema: SCHEMA, values: values(), prefill: strip(pack.prefill),
+      files: (S.FILES || []).map((f: any) => ({ id: f.id, name: f.name })),
       intro: META.intro(FORMS.length), signIntro: META.signIntro, doneNote: META.doneNote,
-      forms: FORMS.map((f) => ({ key: f.key, title: f.title, short: f.short, signedByDoctor: f.signedByDoctor })),
+      forms: FORMS.map((f: any) => ({ key: f.key, title: f.title, short: f.short, signedByDoctor: f.signedByDoctor, wetSign: !!f.wetSign, note: f.note || "" })),
       submittedAt: pack.submitted_at, builtForms: Object.keys(pack.built_forms || {}),
     });
+  }
+
+  if (action === "file"){
+    const f = (S.FILES || []).find((x: any) => x.id === String(body.id || ""));
+    if (!f) return json({ error: "File not found." }, 404);
+    const { data, error } = await admin.storage.from("documents").createSignedUrl(f.path, 900, { download: f.name });
+    if (error || !data) return json({ error: "Couldn't open that file. Please try again." }, 500);
+    return json({ url: data.signedUrl });
   }
 
   if (pack.status === "submitted") return json({ error: "These forms have already been signed and sent - thank you!", status: "submitted" }, 409);
@@ -208,7 +223,7 @@ Deno.serve(async (req: Request) => {
       const { data: sigBlob, error: sErr } = await admin.storage.from("documents").download(pack.signature_storage_path);
       if (sErr || !sigBlob) throw sErr || new Error("signature missing");
       const d = { ...(pack.prefill || {}), ...(pack.answers || {}) };
-      const built = await buildPdfs({ d, signaturePng: new Uint8Array(await sigBlob.arrayBuffer()), signedDate: pack.signed_date_label, fetchForm, only: key, audit: { signedAtIso: pack.signed_at, ip: pack.signed_ip, packId: pack.id } });
+      const built = await buildPdfs({ d, signaturePng: new Uint8Array(await sigBlob.arrayBuffer()), signedDate: pack.signed_date_label, fetchForm: fetcher, only: key, audit: { signedAtIso: pack.signed_at, ip: pack.signed_ip, packId: pack.id } });
       const f = built[0];
       const safeName = String(doc?.name || pack.typed_name || "Doctor").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "");
       const fileName = `${String(pack.client || "NSW_Health").replace(/[^A-Za-z0-9]+/g, "_")}_${def.short.replace(/[^A-Za-z0-9]+/g, "_")}_${safeName}_${pack.signed_at.slice(0, 10)}.pdf`.replace(/_+/g, "_");
@@ -265,7 +280,7 @@ Deno.serve(async (req: Request) => {
       if (blob) atts.push({ key: f.key, filename: row.name, content: toBase64(new Uint8Array(await blob.arrayBuffer())) });
     }
     }
-    const list = FORMS.map((f) => `<li>${esc(f.title)}${f.signedByDoctor ? "" : " <em>(completed by NSW Health when they see your original ID)</em>"}</li>`).join("");
+    const list = FORMS.map((f: any) => `<li>${esc(f.title)}${f.note ? ` <em>(${esc(f.note)})</em>` : f.signedByDoctor ? "" : " <em>(completed by NSW Health when they see your original ID)</em>"}</li>`).join("");
     await sendEmail(admin, {
       to: RECRUITER_EMAIL, linkedId: pack.doctor_id,
       subject: `Signed: ${doc?.name || pack.typed_name} has completed ${pack.title || "their credentialing forms"}`.replace(/\s+/g, " "),
@@ -283,7 +298,7 @@ Deno.serve(async (req: Request) => {
         html: `<p>Hi ${esc(firstName)},</p><p>${META.doctorEmailIntro}</p>` + (META.emailAttachments ? `<ul>${list}</ul>` : "") +
           (META.doctorEmailOutro ? `<p>${META.doctorEmailOutro}</p>` : "") +
           `<p>Any questions, just reply to this email.</p><p>The Doctor Network</p>`,
-        attachments: META.emailAttachments ? atts.filter((a) => FORMS.find((f) => f.key === a.key)?.signedByDoctor).map(({ filename, content }) => ({ filename, content })) : undefined,
+        attachments: META.emailAttachments ? atts.filter((a) => { const f: any = FORMS.find((x: any) => x.key === a.key); return f && (f.signedByDoctor || f.wetSign || f.note); }).map(({ filename, content }) => ({ filename, content })) : undefined,
       });
     }
     return json({ ok: true, submittedAt: now.toISOString(), emailedTo: to || null });
