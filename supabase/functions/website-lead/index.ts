@@ -9,6 +9,9 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 //   employer forms (Find a doctor, contact "Hiring a doctor")
 //     -> existing client matched by email gets a note, otherwise a new client contact + note
 //   a CV, if attached, is saved to the doctor's Documents; every submission adds a call-back task for Cydney.
+//   For an existing doctor or client, details from the form fill any BLANK profile fields (mobile, city,
+//   specialty, work type, preferred states). Nothing already on the profile is ever overwritten; a new
+//   phone number goes into whichever phone field is free, or is flagged in the note if both are taken.
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -31,6 +34,29 @@ const SKIP_KEYS = new Set(["action", "formType", "pageUrl", "submittedAt", "webs
 const PRETTY: Record<string, string> = { jobId: "Job ID", jobTitle: "Job", currentLocation: "Current location", preferredLocations: "Preferred locations",
   workType: "Work type", specialty: "Specialty", message: "Message", enquiryType: "Enquiry type", organisation: "Organisation", location: "Location",
   roleRequired: "Role required", practiceLocation: "Practice location", openingTimeframe: "Opening timeframe", package: "Package" };
+
+const digits = (v: unknown) => { let d = String(v ?? "").replace(/\D/g, ""); if (d.length >= 11 && d.startsWith("61")) d = "0" + d.slice(2); return d; };
+const blank = (v: unknown) => v === null || v === undefined || String(v).trim() === "" || (Array.isArray(v) && v.length === 0);
+const STATES = ["NSW", "VIC", "QLD", "WA", "SA", "TAS", "ACT", "NT"];
+function statesFrom(text: string){ const t = (text || "").toUpperCase(); return STATES.filter((st) => new RegExp("\\b" + st + "\\b").test(t)); }
+function workTypes(v: string){ return /both/i.test(v || "") ? ["Locum", "Permanent"] : /perm/i.test(v || "") ? ["Permanent"] : /locum/i.test(v || "") ? ["Locum"] : []; }
+// Works out which blank fields to fill for an existing record. Returns the update + plain-English lines for the note.
+function fillBlanks(row: Record<string, unknown>, want: Record<string, unknown>, labels: Record<string, string>, phone: string){
+  const upd: Record<string, unknown> = {}; const lines: string[] = [];
+  for (const [k, v] of Object.entries(want)){
+    if (blank(v) || !blank(row[k])) continue;
+    upd[k] = v; lines.push(`${labels[k] || k}: ${Array.isArray(v) ? v.join(", ") : v}`);
+  }
+  if (phone && digits(phone).length >= 8){
+    const d = digits(phone);
+    if (digits(row.mobile) !== d && digits(row.phone) !== d){
+      if (blank(row.mobile)){ upd.mobile = phone; lines.push(`Mobile: ${phone}`); }
+      else if (blank(row.phone)){ upd.phone = phone; lines.push(`Phone: ${phone}`); }
+      else lines.push(`NEW NUMBER NOT SAVED (both phone fields already filled): ${phone}`);
+    }
+  }
+  return { upd, lines };
+}
 
 function isEmployer(f: Record<string, string>){
   if (f.formType === "employer_enquiry") return true;
@@ -71,7 +97,8 @@ Deno.serve(async (req) => {
   try {
     if (isEmployer(f)){
       // ---- client contact ----
-      const { data: ex } = await admin.from("clients").select("id, name").ilike("email", email).limit(1);
+      const { data: ex } = await admin.from("clients").select("*").ilike("email", email).limit(1);
+      let filled = "";
       let clientId = ex && ex[0] ? ex[0].id : null;
       if (!clientId){
         clientId = rid("client_web");
@@ -79,25 +106,39 @@ Deno.serve(async (req) => {
           email, mobile: f.phone || null, city: f.location || null, job_title: f.organisation ? `Contact at ${f.organisation}` : null, recruiter: RECRUITER });
         if (error) throw error;
         out.created = "client";
-      } else out.matched = "client";
-      await admin.from("notes").insert({ id: rid("note_web"), linked_type: "client", linked_id: clientId, note_type: "Update", text: noteText, date: new Date().toISOString(), created_by: "Website" });
+      } else {
+        out.matched = "client";
+        const fb = fillBlanks(ex![0], { city: f.location || null }, { city: "City" }, f.phone || "");
+        if (Object.keys(fb.upd).length) await admin.from("clients").update(fb.upd).eq("id", clientId);
+        if (fb.lines.length) filled = "\n\nProfile updated from this form (blank fields only):\n" + fb.lines.join("\n");
+        out.filled = Object.keys(fb.upd);
+      }
+      await admin.from("notes").insert({ id: rid("note_web"), linked_type: "client", linked_id: clientId, note_type: "Update", text: noteText + filled, date: new Date().toISOString(), created_by: "Website" });
       await admin.from("tasks").insert({ id: rid("task_web"), title: `Website: call back ${fullName}${f.organisation ? " (" + f.organisation + ")" : ""} re ${label.toLowerCase()}`,
         due_date: sydneyToday(), done: false, linked_type: "client", linked_id: clientId, owner_user_id: OWNER });
       out.clientId = clientId;
       return json(out);
     }
     // ---- doctor ----
-    const { data: ex } = await admin.from("doctors").select("id, name").or(`email.ilike.${email},alt_emails.cs.{${email}}`).limit(1);
+    let filled = "";
+    const { data: ex } = await admin.from("doctors").select("*").or(`email.ilike.${email},alt_emails.cs.{${email}}`).limit(1);
     let doctorId = ex && ex[0] ? ex[0].id : null;
     if (!doctorId){
       doctorId = rid("doc_web");
-      const wt = /both/i.test(f.workType || "") ? ["Locum", "Permanent"] : /perm/i.test(f.workType || "") ? ["Permanent"] : /locum/i.test(f.workType || "") ? ["Locum"] : [];
+      const wt = workTypes(f.workType);
       const { error } = await admin.from("doctors").insert({ id: doctorId, name: fullName, first_name: first || null, last_name: last || null, email,
         mobile: f.phone || null, city: f.currentLocation || null, specialty: guessSpecialty(f), source: "Website", recruiter: RECRUITER,
-        pref_job_types: wt, skills: [] });
+        pref_job_types: wt, pref_states: statesFrom(f.preferredLocations), skills: [] });
       if (error) throw error;
       out.created = "doctor";
-    } else out.matched = "doctor";
+    } else {
+      out.matched = "doctor";
+      const fb = fillBlanks(ex![0], { city: f.currentLocation || null, specialty: guessSpecialty(f), pref_job_types: workTypes(f.workType), pref_states: statesFrom(f.preferredLocations) },
+        { city: "City", specialty: "Specialty", pref_job_types: "Work type", pref_states: "Preferred states" }, f.phone || "");
+      if (Object.keys(fb.upd).length) await admin.from("doctors").update(fb.upd).eq("id", doctorId);
+      if (fb.lines.length) filled = "\n\nProfile updated from this form (blank fields only):\n" + fb.lines.join("\n");
+      out.filled = Object.keys(fb.upd);
+    }
     let cvNote = "";
     if (f.cvBase64 && f.cvName){
       try {
@@ -116,7 +157,7 @@ Deno.serve(async (req) => {
         }
       } catch (e) { cvNote = "\n\nCV was sent but couldn't be saved."; }
     }
-    await admin.from("notes").insert({ id: rid("note_web"), linked_type: "doctor", linked_id: doctorId, note_type: "Update", text: noteText + cvNote, date: new Date().toISOString(), created_by: "Website" });
+    await admin.from("notes").insert({ id: rid("note_web"), linked_type: "doctor", linked_id: doctorId, note_type: "Update", text: noteText + cvNote + filled, date: new Date().toISOString(), created_by: "Website" });
     await admin.from("tasks").insert({ id: rid("task_web"), title: `Website: call back ${fullName} re ${f.jobTitle ? f.jobTitle : label.toLowerCase()}`,
       due_date: sydneyToday(), done: false, linked_type: "doctor", linked_id: doctorId, owner_user_id: OWNER });
     out.doctorId = doctorId;
