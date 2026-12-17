@@ -569,6 +569,16 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .dictate-btn.on{color:#fff; background:#d6336c; border-color:#d6336c; animation:dictate-pulse 1.2s ease-in-out infinite;}
 @keyframes dictate-pulse{50%{opacity:.65;}}
 @media print{.dictate-btn{display:none !important;}}
+.rd-row{display:flex; align-items:center; gap:10px; margin-top:8px;}
+.rd-label{flex:0 0 120px; font-weight:600; font-size:14px;}
+.rd-row select.rd-status{flex:0 0 150px; padding:5px 8px; border-radius:6px; border:1px solid var(--line,#ddd); font:inherit; font-size:13px; background:#fff;}
+.rd-row select.rd-done{background:#e3f1e8; border-color:#b9dcc7;}
+.rd-row select.rd-not-needed{background:#f0f0ee; color:#666;}
+.rd-row select.rd-in-progress{background:#fff4d9; border-color:#ecd28a;}
+.rd-row select.rd-not-started{background:#fde8e6; border-color:#f0b9b4;}
+.rd-note-row{margin-top:4px;}
+.rd-row input.rd-note{flex:1; padding:5px 8px; border-radius:6px; border:1px solid var(--line,#ddd); font:inherit; font-size:13px;}
+@media (max-width:600px){ .rd-label{flex-basis:96px;} .rd-row select.rd-status{flex:1;} }
 button.due-chip.due-edit{border:none; cursor:pointer;}
 button.due-chip.due-edit:hover{outline:1.5px solid currentColor; outline-offset:1px;}
 .task-date-input{font-family:inherit; font-size:12px; padding:2px 6px; border:1px solid var(--ink-400); border-radius:5px; background:#fff;}
@@ -2225,6 +2235,7 @@ function placementToRow(p){
     booking_route: p.bookingRoute||null, split_agency_name: p.splitAgencyName||null, tdn_split_percent: numOrNull(p.tdnSplitPercent),
     second_recruiter_user_id: p.secondRecruiterUserId||null, second_recruiter_percent: numOrNull(p.secondRecruiterPercent),
     travel_notes: p.travelNotes||null, oncall_notes: p.oncallNotes||null, vehicle_notes: p.vehicleNotes||null, accommodation_notes: p.accommodationNotes||null,
+    cred_status: p.credStatus||null, cred_outstanding: p.credOutstanding||null, travel_status: p.travelStatus||null, vehicle_status: p.vehicleStatus||null, accommodation_status: p.accommodationStatus||null,
     agency_fee_text: p.agencyFeeText||null, client_contact_name: p.clientContactName||null, client_contact_email: p.clientContactEmail||null,
     days_of_week: p.daysOfWeek||[], split_fees: p.splitFees||[], custom_fields: p.customFields||{},
     created_at: new Date(p.createdAt||Date.now()).toISOString(),
@@ -2261,6 +2272,7 @@ function rowToPlacement(r){
     bookingRoute: r.booking_route||"", splitAgencyName: r.split_agency_name||"", tdnSplitPercent: numStr(r.tdn_split_percent),
     secondRecruiterUserId: r.second_recruiter_user_id||"", secondRecruiterPercent: numStr(r.second_recruiter_percent),
     travelNotes: r.travel_notes||"", oncallNotes: r.oncall_notes||"", vehicleNotes: r.vehicle_notes||"", accommodationNotes: r.accommodation_notes||"",
+    credStatus: r.cred_status||"", credOutstanding: r.cred_outstanding||"", travelStatus: r.travel_status||"", vehicleStatus: r.vehicle_status||"", accommodationStatus: r.accommodation_status||"",
     agencyFeeText: r.agency_fee_text||"", clientContactName: r.client_contact_name||"", clientContactEmail: r.client_contact_email||"",
     daysOfWeek: r.days_of_week||[], splitFees: r.split_fees||[], customFields: r.custom_fields||{},
     createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
@@ -2874,6 +2886,7 @@ var PLACEMENT_FIELD_KEYS = [
   "status","applicantStatus","jobStatusLabel",
   "placementSummary","termsFileName","recruiter","recruiterUserId",
   "travelNotes","oncallNotes","vehicleNotes","accommodationNotes","agencyFeeText","clientContactName","clientContactEmail",
+  "credStatus","credOutstanding","travelStatus","vehicleStatus","accommodationStatus",
   "marginType","marginPercent","invoiceFrequency","clientPaymentTermsDays","hoursPerDay","permSalary","permFeePercent","permFlatFee","bookingRoute","splitAgencyName","tdnSplitPercent","secondRecruiterUserId","secondRecruiterPercent"
 ];
 function placementFromData(data){
@@ -7474,6 +7487,45 @@ function fieldItemHtml(label, value, placementId, full){
 function fieldItemRaw(label, html, full){
   return '<div class="field-item'+(full?' full':'')+'"><label>'+escapeHtml(label)+'</label><div class="val">'+(html||'<span class="muted-dash">-</span>')+'</div></div>';
 }
+/* ---------- placement readiness (credentialing, travel, car hire, accommodation) ---------- */
+// Each item is Not started / In progress / Done / Not needed. Blank counts as Not started, except
+// travel, car hire and accommodation on permanent placements, which count as Not needed.
+// The placement-readiness edge function emails Cydney about anything still open (weekly, and more
+// often inside 4 weeks of the start date), using exactly these rules.
+var READINESS_STATUSES = ["Not started","In progress","Done","Not needed"];
+var READINESS_ITEMS = [
+  { field:"credStatus", label:"Credentialing", permDefault:false },
+  { field:"travelStatus", label:"Travel", permDefault:true },
+  { field:"vehicleStatus", label:"Car hire", permDefault:true },
+  { field:"accommodationStatus", label:"Accommodation", permDefault:true }
+];
+function readinessStatus(p, item){
+  return p[item.field] || (isPermPlacement(p) && item.permDefault ? "Not needed" : "Not started");
+}
+function readinessOpenItems(p){
+  return READINESS_ITEMS.filter(function(it){ var st = readinessStatus(p, it); return st !== "Done" && st !== "Not needed"; });
+}
+function readinessDaysToStart(p){
+  if (!p.startDate) return null;
+  return Math.round((Date.parse(p.startDate + "T00:00:00Z") - Date.parse(todayISO() + "T00:00:00Z")) / 86400000);
+}
+function readinessChipHtml(p){
+  var open = readinessOpenItems(p), left = readinessDaysToStart(p);
+  if (!open.length) return '<span class="due-chip" style="background:#e3f1e8;color:#1f6b45;">Ready</span>';
+  var urgent = left !== null && left <= 28 && left >= 0;
+  return '<span class="due-chip '+(urgent ? "overdue" : "")+'">'+open.length+' to do'+(urgent ? ' &middot; starts in '+left+' day'+(left===1?"":"s") : '')+'</span>';
+}
+function readinessPanelHtml(p){
+  var rows = READINESS_ITEMS.map(function(it){
+    var st = readinessStatus(p, it);
+    return '<div class="rd-row"><span class="rd-label">'+it.label+'</span>'+
+      '<select class="rd-status rd-'+st.toLowerCase().replace(/\s+/g,"-")+'" data-id="'+p.id+'" data-field="'+it.field+'" aria-label="'+it.label+' status">'+selectOptionsHtml(READINESS_STATUSES, st)+'</select></div>'+
+      (it.field === "credStatus" ? '<div class="rd-row rd-note-row"><span class="rd-label"></span><input type="text" class="rd-note" data-id="'+p.id+'" value="'+escapeHtml(p.credOutstanding||"")+'" placeholder="What\'s outstanding? e.g. waiting on 2 references" aria-label="Credentialing: what\'s outstanding" /></div>' : '');
+  }).join("");
+  return '<div class="panel">'+'<h2>Readiness '+readinessChipHtml(p)+'</h2>'+rows+
+    '<div style="font-size:12px;color:var(--ink-400);margin-top:8px;">Changes save straight away. Anything not Done or Not needed is listed in your Monday readiness email, and flagged once the start date is within 4 weeks.</div></div>';
+}
+
 function panelHead(title, placementId){
   return '<h2>'+escapeHtml(title)+'<button type="button" class="btn-icon" data-action="open-edit-placement" data-id="'+placementId+'" title="Edit" aria-label="Edit '+escapeHtml(title)+'">&#9998;</button></h2>';
 }
@@ -7535,7 +7587,8 @@ function renderPlacementDetailsTab(p, doc, hosp){
   var cf = p.customFields || {};
 
   var col1 = '<div class="placement-col">';
-  col1 += '<div class="panel">'+panelHead("Candidate Details", p.id)+'<div class="field-grid">'+
+  col1 += readinessPanelHtml(p);
+  col1 += '<div class="panel" style="margin-top:16px;">'+panelHead("Candidate Details", p.id)+'<div class="field-grid">'+
     fieldItemRaw("Name", doc ? '<a href="#/doctors/'+doc.id+'">'+escapeHtml(doc.name)+'</a>' : '-')+
     fieldItemHtml("Phone", doc && doc.phone, p.id)+
     fieldItemHtml("Mobile", doc && doc.mobile, p.id)+
@@ -8415,6 +8468,19 @@ function addPlacementModalHtml(existing, prefill){
       '<div class="form-row"></div>'+
     '</div>'+
     '<div class="form-row"><label>On-call &amp; call-back rates</label><textarea name="oncallNotes" rows="2" placeholder="If paid on top of the day rate (e.g. $10/hr on call; $400/hr call-back), or write: Not required">'+escapeHtml(p.oncallNotes)+'</textarea></div>'+
+    '<div class="form-section-title">Readiness</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Credentialing</label><select name="credStatus">'+selectOptionsHtml(READINESS_STATUSES, p.credStatus||"Not started")+'</select></div>'+
+      '<div class="form-row"><label>Credentialing: what\'s outstanding</label><input type="text" name="credOutstanding" value="'+escapeHtml(p.credOutstanding||"")+'" placeholder="e.g. waiting on 2 references" /></div>'+
+    '</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Travel status</label><select name="travelStatus"><option value="">(default)</option>'+selectOptionsHtml(READINESS_STATUSES, p.travelStatus||"")+'</select></div>'+
+      '<div class="form-row"><label>Car hire status</label><select name="vehicleStatus"><option value="">(default)</option>'+selectOptionsHtml(READINESS_STATUSES, p.vehicleStatus||"")+'</select></div>'+
+    '</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Accommodation status</label><select name="accommodationStatus"><option value="">(default)</option>'+selectOptionsHtml(READINESS_STATUSES, p.accommodationStatus||"")+'</select></div>'+
+      '<div class="form-row"><div style="font-size:12px;color:var(--ink-400);padding-top:22px;">(default) means Not started for locum placements and Not needed for permanent ones.</div></div>'+
+    '</div>'+
     '<div class="form-row"><label>Travel</label><textarea name="travelNotes" rows="2" placeholder="e.g. Return flights Perth - Port Macquarie booked by the hospital">'+escapeHtml(p.travelNotes)+'</textarea></div>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Vehicle (client confirmation)</label><textarea name="vehicleNotes" rows="2" placeholder="e.g. Hire car provided by hospital">'+escapeHtml(p.vehicleNotes)+'</textarea></div>'+
@@ -9716,6 +9782,27 @@ document.addEventListener("change", function(e){
   if (e.target.id === "invoice-gst-toggle"){
     updateInvoiceMeta(e.target.getAttribute("data-id"), { gstEnabled: e.target.checked });
     persist();
+    return;
+  }
+  if (e.target.classList && (e.target.classList.contains("rd-status") || e.target.classList.contains("rd-note"))){
+    var rdP = findPlacement(e.target.getAttribute("data-id"));
+    if (rdP){
+      if (e.target.classList.contains("rd-status")){
+        var rdField = e.target.getAttribute("data-field");
+        var rdCols = { credStatus:"cred_status", travelStatus:"travel_status", vehicleStatus:"vehicle_status", accommodationStatus:"accommodation_status" };
+        if (rdCols[rdField]){
+          rdP[rdField] = e.target.value;
+          var rdUpd = {}; rdUpd[rdCols[rdField]] = e.target.value;
+          sbUpdate("placements", rdP.id, rdUpd);
+          toast(e.target.getAttribute("aria-label").replace(" status","") + ": " + e.target.value + ".");
+        }
+      } else {
+        rdP.credOutstanding = e.target.value.trim();
+        sbUpdate("placements", rdP.id, { cred_outstanding: rdP.credOutstanding || null });
+        toast("Saved.");
+      }
+      persist(); render();
+    }
     return;
   }
   if (e.target.classList && e.target.classList.contains("cr-status")){
