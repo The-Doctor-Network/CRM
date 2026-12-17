@@ -484,6 +484,9 @@ td.num, th.num{text-align:right; font-variant-numeric:tabular-nums;}
 .form-row .ad-spec-opt{display:inline-flex !important; flex-direction:row; align-items:center; margin:0 !important; white-space:nowrap;}
 .form-row .ad-spec-opt input{width:14px !important; flex:0 0 14px; padding:0;}
 .ad-tag{white-space:nowrap;}
+.conf-btns{display:flex; gap:6px; flex:0 0 auto; flex-wrap:wrap; justify-content:flex-end;}
+.conf-record{background:#eef6f1; border:1px solid #cfe5d8; border-radius:10px; padding:10px 14px; margin:10px 0; font-size:14px; line-height:1.6;}
+.conf-record.wait{background:#fff7e6; border-color:#eed9a6;}
 .conf-row{display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-top:1px solid var(--line);}
 .conf-label{font-weight:700; font-size:13.5px; margin-bottom:2px;}
 .conf-status{font-size:12.5px; color:var(--ink-400);}
@@ -3913,6 +3916,49 @@ function placementConfirmationDraft(p, party){
   return { subject: subject, body: body, page: page, toName: toName, toEmail: toEmail };
 }
 
+// View a confirmation exactly as the client / doctor / agency saw it, with the acceptance record
+// (who accepted, when, from which IP). Read-only; "Print / save as PDF" includes the record.
+function confDateTime(iso){
+  if (!iso) return "";
+  return new Date(iso).toLocaleString("en-AU", { timeZone:"Australia/Sydney", day:"numeric", month:"short", year:"numeric", hour:"numeric", minute:"2-digit" }) + " (Sydney time)";
+}
+function openConfirmationViewer(id){
+  var c = null; state.placementConfirmations.forEach(function(x){ if (x.id === id) c = x; });
+  if (!c) return;
+  openModal('<h2>' + escapeHtml(c.subject || "Booking confirmation") + '</h2><div class="sub">Loading confirmation...</div>', "lg");
+  sb.from("placement_confirmations").select("id, body_html, accepted_ip, accepted_at, accepted_name, opened_at, sent_at, status, to_name, to_email, cc, subject, party").eq("id", id).maybeSingle().then(function(res){
+    if (!document.getElementById("modal-overlay")) return;
+    var d = res && res.data;
+    if (!d){ openModal('<h2>Booking confirmation</h2><p>Couldn\'t load this confirmation.</p><div class="form-actions"><button type="button" class="btn" data-action="close-modal">Close</button></div>', "lg"); return; }
+    var accepted = d.status === "accepted";
+    var partyLabel = d.party === "client" ? "Client" : d.party === "agency" ? "Partner agency" : "Doctor";
+    var recordLines = accepted
+      ? '<b>&#10003; Accepted by ' + escapeHtml(d.accepted_name || "") + '</b><br>' +
+        'Accepted: ' + escapeHtml(confDateTime(d.accepted_at)) + (d.accepted_ip ? ' &middot; IP address ' + escapeHtml(d.accepted_ip) : '') + '<br>'
+      : '<b>Not accepted yet</b>' + (d.opened_at ? ' &middot; opened ' + escapeHtml(confDateTime(d.opened_at)) : ' &middot; not opened yet') + '<br>';
+    recordLines += partyLabel + ' confirmation sent to ' + escapeHtml((d.to_name ? d.to_name + " " : "") + "<" + (d.to_email || "") + ">") + ' on ' + escapeHtml(confDateTime(d.sent_at)) +
+      (d.cc ? '<br>CC: ' + escapeHtml(d.cc) : '');
+    var record = '<div class="conf-record' + (accepted ? '' : ' wait') + '">' + recordLines + '</div>';
+    var earlier = state.placementConfirmations.filter(function(x){ return x.placementId === c.placementId && x.party === c.party && x.id !== c.id; })
+      .sort(function(a,b){ return (b.sentAt||"") < (a.sentAt||"") ? -1 : 1; });
+    var earlierHtml = earlier.length ? '<div class="sub" style="margin-top:8px;">Other versions sent: ' + earlier.map(function(x){
+      return '<a href="#" data-action="view-placement-confirmation" data-id="' + x.id + '">' + fmtDate(String(x.sentAt).slice(0,10)) + (x.status === "accepted" ? " (accepted)" : "") + '</a>'; }).join(", ") + '</div>' : '';
+    var body = d.body_html
+      ? '<iframe class="email-frame" sandbox="allow-same-origin allow-modals allow-popups allow-popups-to-escape-sandbox" id="conf-frame"></iframe>'
+      : '<div class="note-box">A copy of this confirmation wasn\'t saved, so it can\'t be shown here.</div>';
+    openModal('<h2>' + escapeHtml(d.subject || "Booking confirmation") + '</h2>' + record + body + earlierHtml +
+      '<div class="form-actions">' + (d.body_html ? '<button type="button" class="btn" data-action="print-placement-confirmation">Print / save as PDF</button>' : '') +
+      '<button type="button" class="btn btn-primary" data-action="close-modal">Close</button></div>', "lg");
+    if (d.body_html){
+      var fr = document.getElementById("conf-frame");
+      fr.onload = function(){ try { fr.style.height = Math.min(Math.max(fr.contentDocument.body.scrollHeight + 40, 200), 2000) + "px"; } catch (err) {} };
+      fr.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><title>' + escapeHtml(d.subject || "Booking confirmation") + '</title>' +
+        '<style>body{margin:16px;font-family:Arial,Helvetica,sans-serif;} .print-record{display:none;} button,input[type=checkbox],input[type=text]{pointer-events:none;}' +
+        '@media print{ .print-record{display:block;border:1px solid #999;border-radius:6px;padding:10px 14px;margin-bottom:16px;font-size:13px;line-height:1.6;} }</style></head><body>' +
+        '<div class="print-record">' + recordLines + '</div>' + d.body_html + '</body></html>';
+    }
+  });
+}
 function confStatusHtml(c){
   if (!c) return '<span class="conf-status">Not sent</span>';
   if (c.status === "accepted") return '<span class="conf-status conf-ok">&#10003; Accepted by ' + escapeHtml(c.acceptedName) + ' · ' + fmtDate(String(c.acceptedAt).slice(0,10)) + '</span>';
@@ -3922,8 +3968,10 @@ function placementConfirmationsPanelHtml(p){
   var row = function(party, label){
     var c = latestConfirmation(p.id, party);
     return '<div class="conf-row"><div><div class="conf-label">' + label + '</div>' + confStatusHtml(c) + '</div>' +
+      '<div class="conf-btns">' +
+      (c ? '<button class="btn btn-sm' + (c.status === "accepted" ? ' btn-primary' : '') + '" type="button" data-action="view-placement-confirmation" data-id="' + c.id + '">View</button>' : '') +
       '<button class="btn btn-sm' + (c ? '' : ' btn-primary') + '" type="button" data-action="open-placement-confirmation" data-id="' + p.id + '" data-party="' + party + '">' +
-      (c ? (c.status === "accepted" ? "Send again" : "Resend") : "Prepare &amp; send") + '</button></div>';
+      (c ? (c.status === "accepted" ? "Send again" : "Resend") : "Prepare &amp; send") + '</button></div></div>';
   };
   return '<div class="panel" style="margin-top:16px;"><h2>Booking confirmations</h2>' +
     '<p class="sub" style="margin:0 0 10px;">Emails with an Accept button. You\'ll review and edit each one before it goes.</p>' +
@@ -9257,6 +9305,14 @@ document.addEventListener("click", function(e){
   else if (action === "quick-view-hospital"){ quickView = {type:"hospital", id:actEl.getAttribute("data-id")}; render(); }
   else if (action === "quick-view-client"){ quickView = {type:"client", id:actEl.getAttribute("data-id")}; render(); }
   else if (action === "close-quick-view"){ quickView = null; render(); }
+  else if (action === "view-placement-confirmation"){
+    if (e && e.preventDefault) e.preventDefault();
+    openConfirmationViewer(actEl.getAttribute("data-id"));
+  }
+  else if (action === "print-placement-confirmation"){
+    var cfr = document.getElementById("conf-frame");
+    try { cfr.contentWindow.focus(); cfr.contentWindow.print(); } catch (err) { toast("Couldn't open the print window."); }
+  }
   else if (action === "open-placement-confirmation"){
     var pcP = findPlacement(actEl.getAttribute("data-id"));
     if (pcP) openModal(placementConfirmationModalHtml(pcP, actEl.getAttribute("data-party")), "wide");
