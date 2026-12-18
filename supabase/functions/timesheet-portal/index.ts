@@ -98,6 +98,24 @@ function workedHours(start: unknown, end: unknown, breakMins: number){
   return Math.round(mins / 60 * 100) / 100;
 }
 
+// The doctor's "usual day", used to pre-fill their form: taken from their last submitted
+// timesheet for this placement, otherwise from the placement's own start/finish times and days.
+async function usualDay(admin: any, ts: any, placement: any){
+  const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const { data: prev } = await admin.from("timesheets").select("entries")
+    .eq("placement_id", ts.placement_id).neq("id", ts.id).in("status", ["Submitted", "Approved"])
+    .order("period_end", { ascending: false }).limit(1);
+  const worked = ((prev && prev[0]?.entries) || []).filter((e: any) => e && e.start && e.end);
+  if (worked.length){
+    const days = Array.from(new Set(worked.map((e: any) => DOW[new Date(e.date + "T00:00:00Z").getUTCDay()])));
+    return { start: worked[0].start, end: worked[0].end, breakMins: worked[0].breakMins || "", days };
+  }
+  return {
+    start: String(placement?.start_time || "").slice(0, 5), end: String(placement?.end_time || "").slice(0, 5),
+    breakMins: "", days: Array.isArray(placement?.days_of_week) ? placement.days_of_week : []
+  };
+}
+
 function locationOf(rec: any){
   const parts = [];
   if (rec?.city) parts.push(rec.city);
@@ -251,7 +269,8 @@ Deno.serve(async (req: Request) => {
       return json({
         role: "doctor", doctorName, hospitalName, status: ts.status,
         periodStart: ts.period_start, periodEnd: ts.period_end,
-        entries: ts.entries || [], editable, note
+        entries: ts.entries || [], editable, note,
+        defaults: editable ? await usualDay(admin, ts, placement) : null
       });
     } else {
       const mode = ts.status === "Submitted" ? "review" : (ts.status === "Approved" ? "done" : "waiting");
