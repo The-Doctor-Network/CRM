@@ -78,6 +78,26 @@ function totalHours(entries: any[]){
   }, 0);
 }
 
+function parseHM(v: unknown){
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? "").trim());
+  if (!m) return null;
+  const h = +m[1], mi = +m[2];
+  if (h > 23 || mi > 59) return null;
+  return h * 60 + mi;
+}
+
+// Hours between start and finish, less any unpaid break. A finish time at or before the start
+// time means the shift ran overnight. Returns null if it can't be worked out.
+function workedHours(start: unknown, end: unknown, breakMins: number){
+  const a = parseHM(start), b = parseHM(end);
+  if (a === null || b === null) return null;
+  let mins = b - a;
+  if (mins <= 0) mins += 1440;
+  mins -= breakMins;
+  if (mins <= 0) return null;
+  return Math.round(mins / 60 * 100) / 100;
+}
+
 function locationOf(rec: any){
   const parts = [];
   if (rec?.city) parts.push(rec.city);
@@ -260,11 +280,30 @@ Deno.serve(async (req: Request) => {
       const incoming: any[] = Array.isArray(body.entries) ? body.entries : [];
       const incomingByDate: Record<string, any> = {};
       for (const e of incoming) if (e && e.date) incomingByDate[e.date] = e;
-      const updatedEntries = (ts.entries || []).map((e: any) => ({
-        date: e.date,
-        hours: (incomingByDate[e.date]?.hours ?? "") + "",
-        notes: (incomingByDate[e.date]?.notes ?? "") + ""
-      }));
+      // Each day is a start time, a finish time and an optional unpaid break; the hours are
+      // always worked out here, never taken from the browser.
+      const updatedEntries: any[] = [];
+      let daysWorked = 0;
+      for (const e of (ts.entries || [])){
+        const inc = incomingByDate[e.date] || {};
+        const start = String(inc.start ?? "").trim().slice(0, 5);
+        const end = String(inc.end ?? "").trim().slice(0, 5);
+        const notes = String(inc.notes ?? "").slice(0, 500);
+        const breakMins = Math.max(0, parseInt(String(inc.breakMins ?? ""), 10) || 0);
+        if (!start && !end){
+          updatedEntries.push({ date: e.date, start: "", end: "", breakMins: "", hours: "", notes });
+          continue;
+        }
+        const hrs = workedHours(start, end, breakMins);
+        if (hrs === null){
+          return json({ error: `Please check ${fmtDate(e.date)} - it needs both a start and a finish time, and a break shorter than the shift.` }, 400);
+        }
+        daysWorked++;
+        updatedEntries.push({ date: e.date, start, end, breakMins: breakMins ? String(breakMins) : "", hours: String(hrs), notes });
+      }
+      if (!daysWorked){
+        return json({ error: "Please enter a start and finish time for at least one day." }, 400);
+      }
       const wasChangesRequested = ts.status === "Changes requested";
       const { error: updErr } = await admin.from("timesheets").update({
         entries: updatedEntries, status: "Submitted", submitted_by: doctorName,
