@@ -1052,6 +1052,8 @@ var PLACEMENT_STATUSES = ["Upcoming","Active","Completed","Cancelled Placement -
 var RATE_TYPES = ["Daily Rate","Hourly Rate","Weekly Rate","Fixed Fee"];
 var PLACEMENT_TYPES = ["Contract","Locum","Permanent","Fixed Term"];
 var TIMESHEET_FREQUENCIES = ["Weekly","Fortnightly","Monthly","End of shift only","Custom","Not required"];
+// Which draft invoices an approved timesheet creates (see the timesheet-portal function).
+var INVOICING_MODES = ["TDN margin invoice only","Doctor's invoice + TDN margin invoice","One TDN invoice (full client rate)"];
 var PAYMENT_MODELS = ["Hospital pays doctor directly","PAYG via payroll provider","The Doctor Network pays doctor directly"];
 // The actual page a doctor/approver opens (static, on the same GitHub Pages host as the CRM).
 // It calls TIMESHEET_API_BASE itself for data - kept separate because Supabase's default
@@ -2228,7 +2230,7 @@ function placementToRow(p){
     payment_terms: p.paymentTerms||null, due_date: strOrNull(p.dueDate),
     timesheet_approver_name: p.timesheetApproverName||null, timesheet_approver_email: p.timesheetApproverEmail||null,
     timesheet_approver_phone: p.timesheetApproverPhone||null, timesheet_frequency: p.timesheetFrequency||null,
-    timesheet_frequency_custom_days: numOrNull(p.timesheetFrequencyCustomDays), payment_model: p.paymentModel||null,
+    timesheet_frequency_custom_days: numOrNull(p.timesheetFrequencyCustomDays), payment_model: p.paymentModel||null, invoicing_mode: p.invoicingMode||null,
     status: p.status||null, applicant_status: p.applicantStatus||null, job_status_label: p.jobStatusLabel||null,
     placement_summary: p.placementSummary||null, terms_file_name: p.termsFileName||null, recruiter: p.recruiter||null,
     recruiter_user_id: p.recruiterUserId||null,
@@ -2265,7 +2267,7 @@ function rowToPlacement(r){
     timesheetApproverPhone: r.timesheet_approver_phone||"",
     timesheetFrequency: r.timesheet_frequency||"",
     timesheetFrequencyCustomDays: (r.timesheet_frequency_custom_days!==null && r.timesheet_frequency_custom_days!==undefined) ? String(r.timesheet_frequency_custom_days) : "",
-    paymentModel: r.payment_model||"",
+    paymentModel: r.payment_model||"", invoicingMode: r.invoicing_mode||"",
     status: r.status||"Active", applicantStatus: r.applicant_status||"", jobStatusLabel: r.job_status_label||"",
     placementSummary: r.placement_summary||"", termsFileName: r.terms_file_name||"", recruiter: r.recruiter||"",
     recruiterUserId: r.recruiter_user_id||"",
@@ -2885,7 +2887,7 @@ var PLACEMENT_FIELD_KEYS = [
   "placementType","startDate","endDate","startTime","endTime",
   "rateType","daysPerWeek","clientRate","candidateRate","onCost",
   "billingContact","billingEmail","billingAddress","poNumber","invoiceNumber","invoiceStatus","paymentTerms","dueDate",
-  "timesheetApproverName","timesheetApproverEmail","timesheetApproverPhone","timesheetFrequency","timesheetFrequencyCustomDays","paymentModel",
+  "timesheetApproverName","timesheetApproverEmail","timesheetApproverPhone","timesheetFrequency","timesheetFrequencyCustomDays","paymentModel","invoicingMode",
   "status","applicantStatus","jobStatusLabel",
   "placementSummary","termsFileName","recruiter","recruiterUserId",
   "travelNotes","oncallNotes","vehicleNotes","accommodationNotes","agencyFeeText","clientContactName","clientContactEmail",
@@ -2961,6 +2963,13 @@ function placementTimesheetGaps(get, doctor){
   if (!v("rateType")) gaps.push("rate type");
   if (!(parseFloat(v("clientRate")) > 0)) gaps.push("client rate (the invoice is worked out from it)");
   if (!v("paymentModel")) gaps.push("payment model");
+  var invMode = v("invoicingMode");
+  if (!invMode) gaps.push("invoicing (which invoices to draft)");
+  if (invMode && invMode !== INVOICING_MODES[2] && !(parseFloat(v("candidateRate")) > 0)) gaps.push("doctor rate (the margin and the doctor's invoice are worked out from it)");
+  if (invMode === INVOICING_MODES[1] && doctor){
+    if (!String(doctor.abn||"").trim()) gaps.push("the doctor's ABN on their profile (needed for their invoice)");
+    if (!String(doctor.bankBsb||"").trim() || !String(doctor.bankAccountNumber||"").trim()) gaps.push("the doctor's bank details on their profile (needed for their invoice)");
+  }
   if (!v("billingContact")) gaps.push("invoicing contact name");
   if (!v("billingEmail")) gaps.push("invoicing contact email");
   if (doctor){
@@ -7761,6 +7770,7 @@ function renderPlacementDetailsTab(p, doc, hosp){
     fieldItemHtml("Approver phone", p.timesheetApproverPhone, p.id)+
     fieldItemHtml("Timesheet frequency", p.timesheetFrequency==="Custom" && p.timesheetFrequencyCustomDays ? ("Custom - every "+p.timesheetFrequencyCustomDays+" days") : p.timesheetFrequency, p.id)+
     fieldItemHtml("Payment model", p.paymentModel, p.id)+
+    fieldItemHtml("Invoicing", p.invoicingMode, p.id)+
   '</div></div>';
   col2 += '<div class="panel" style="margin-top:16px;">'+panelHead("Recruiters", p.id)+
     (p.recruiter ? '<div class="recruiter-row"><span class="init-badge">'+escapeHtml(initials(p.recruiter))+'</span>'+escapeHtml(p.recruiter)+'<span class="badge-owner">OWNER</span>'+(p.secondRecruiterUserId && p.secondRecruiterPercent ? ' <span class="folder-last-note">'+(100-parseFloat(p.secondRecruiterPercent))+'%</span>' : '')+'</div>'+
@@ -8016,10 +8026,17 @@ function emailInvoiceModalHtml(inv, isReminder){
     "Hi" + (to.contactName ? " " + to.contactName : "") + ",\n\nJust a friendly follow-up on invoice " + inv.invoiceNumber + " below, which appears to still be outstanding. Let us know if you have any questions.\n\nThanks,\n" + getViewerName() :
     "Hi" + (to.contactName ? " " + to.contactName : "") + ",\n\nPlease find attached invoice " + inv.invoiceNumber + " for " + docName + "'s placement at " + hospName + (ts ? ", along with the timesheet for this period" : "") + ".\n\nThanks,\n" + getViewerName();
   var docs = attachableDocumentsForInvoice(inv);
+  // A doctor's own invoice is sent by us on their behalf, so the doctor is copied in by default.
+  var invDoc = findDoctor(inv.doctorId);
+  var defaultCc = (inv.type === "doctor" && invDoc && invDoc.email && !invDoc.emailBlocked) ? invDoc.email : "";
+  if (inv.type === "doctor" && !isReminder){
+    defaultMessage = "Hi" + (to.contactName ? " " + to.contactName : "") + ",\n\nPlease find invoice " + inv.invoiceNumber + " below from " + docName + " for their placement at " + hospName + (ts ? ", along with the approved timesheet for this period" : "") + ". We're sending this on " + docName + "'s behalf, and they're copied in. Payment goes directly to the account shown on the invoice.\n\nThanks,\n" + getViewerName();
+  }
 
   var html = '<h2>'+(isReminder?"Send payment reminder":"Email invoice")+'</h2>'+
     '<form data-action="submit-email-invoice" data-id="'+inv.id+'" data-reminder="'+(isReminder?"1":"0")+'">'+
     '<div class="form-row"><label>To</label><input type="email" name="to" required value="'+escapeHtml(to.email||"")+'" /></div>'+
+    '<div class="form-row"><label>CC'+(inv.type==="doctor"?" (the doctor is copied in on their own invoice)":" (optional)")+'</label><input type="text" name="cc" value="'+escapeHtml(defaultCc)+'" placeholder="Separate more than one with a comma" /></div>'+
     '<div class="form-row"><label>Subject</label><input type="text" name="subject" required value="'+escapeHtml(defaultSubject)+'" /></div>'+
     '<div class="form-row"><label>Message</label><textarea name="message" rows="6">'+escapeHtml(defaultMessage)+'</textarea></div>';
 
@@ -8634,7 +8651,8 @@ function addPlacementModalHtml(existing, prefill){
       '<div class="form-row"><label>Custom frequency (days)</label><input type="number" min="1" step="1" name="timesheetFrequencyCustomDays" placeholder="Only if frequency is Custom" value="'+escapeHtml(p.timesheetFrequencyCustomDays)+'" /></div>'+
       '<div class="form-row"><label>Payment model</label><select name="paymentModel">'+selectOptionsHtml(PAYMENT_MODELS, p.paymentModel, "Select...")+'</select></div>'+
     '</div>'+
-    '<div class="note-box" style="margin-bottom:12px;">These drive when we ask the doctor to confirm their hours, who signs off the timesheet, and the draft invoice that follows. For every active or upcoming placement except Permanent, you must choose a timesheet frequency. Unless that is &quot;Not required&quot;, the approver name and email, rate type, client rate, payment model and invoicing contact are all required too, and the doctor needs an email on their profile.</div>'+
+    '<div class="form-row"><label>Invoicing - what gets drafted when a timesheet is approved'+(p.placementType==="Permanent"?"":' <span style="color:#B4553F;">*</span>')+'</label><select name="invoicingMode">'+selectOptionsHtml(INVOICING_MODES, p.invoicingMode, "Select...")+'</select></div>'+
+    '<div class="note-box" style="margin-bottom:12px;">These drive when we ask the doctor to confirm their hours, who signs off the timesheet, and the draft invoice that follows. For every active or upcoming placement except Permanent, you must choose a timesheet frequency. Unless that is &quot;Not required&quot;, the approver name and email, rate type, client rate, payment model, invoicing option and invoicing contact are all required too, and the doctor needs an email on their profile. If the doctor&#39;s own invoice is being drafted, their ABN and bank details must be on their profile.</div>'+
 
     '<div class="form-section-title">Status</div>'+
     '<div class="form-row"><label>Placement status</label><select name="status">'+PLACEMENT_STATUSES.map(function(s){return '<option '+(s===p.status?"selected":"")+'>'+s+'</option>';}).join("")+'</select></div>'+
@@ -10344,6 +10362,7 @@ document.addEventListener("submit", function(e){
     sendInvoiceEmail({
       invoiceId: invSend.id,
       to: toInv,
+      cc: String(fd.get("cc") || "").split(/[,;\s]+/).filter(function(x){ return x.indexOf("@") > 0; }),
       subject: subjectInv,
       message: messageInv,
       isReminder: isReminderSend,

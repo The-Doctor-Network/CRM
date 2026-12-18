@@ -199,31 +199,54 @@ async function sendNotification(admin: any, opts: { to: string; subject: string;
   }
 }
 
-// Next shared invoice number, matching the CRM's own AGY-/DOC- + incrementing-number scheme.
-// The CRM's own counter only lives in browser memory (resets every page load), so this looks at
-// what's actually in the database instead of trying to share that counter - safer than risking
-// a collision with whatever the client last generated.
+// Next invoice number, matching the CRM's own scheme: TDN's invoices are TDN-0001, TDN-0002...
+// (same series as Xero); a doctor's own invoices are DOC-1000 and up. Worked out from what's
+// actually saved, so it never reuses a number.
 async function nextInvoiceNumber(admin: any, type: string){
+  const prefix = type === "agency" ? "TDN" : "DOC";
   const { data } = await admin.from("invoices").select("invoice_number");
-  let max = 999;
+  let max = 0;
   for (const row of data || []){
-    const m = /(\d+)\s*$/.exec(row.invoice_number || "");
-    if (m){ const n = parseInt(m[1], 10); if (!isNaN(n) && n > max) max = n; }
+    const m = /^([A-Z]+)-(\d+)$/.exec(row.invoice_number || "");
+    if (m && m[1] === prefix) max = Math.max(max, parseInt(m[2], 10));
   }
-  return (type === "agency" ? "AGY-" : "DOC-") + (max + 1);
+  if (prefix === "TDN") return "TDN-" + String(max + 1).padStart(4, "0");
+  return "DOC-" + Math.max(max + 1, 1000);
 }
 
-// Auto-creates the Draft invoice for an approved timesheet and emails the placement's linked
-// recruiter a link to review/edit (add margin, travel, other costs) and send it on to the
-// hospital's invoicing contact. Best-effort - failures here don't block the approval itself.
+const INVOICING_MARGIN_ONLY = "TDN margin invoice only";
+const INVOICING_SPLIT = "Doctor's invoice + TDN margin invoice";
+const INVOICING_FULL = "One TDN invoice (full client rate)";
+
+function numOrNull(v: unknown){
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return isNaN(n) ? null : n;
+}
+
+// TDN's margin per day/hour - same sum as the CRM: a % of the doctor's pay, or client rate
+// minus doctor rate.
+function marginPerUnit(placement: any){
+  const d = numOrNull(placement?.candidate_rate), c = numOrNull(placement?.client_rate), pct = numOrNull(placement?.margin_percent);
+  if (placement?.margin_type === "% of doctor's pay") return d !== null && pct !== null ? Math.round(d * pct) / 100 : null;
+  return c !== null && d !== null ? Math.round((c - d) * 100) / 100 : null;
+}
+
+// Creates the Draft invoice(s) for an approved timesheet, according to the placement's
+// "Invoicing" setting, and emails the placement's recruiter links to review and send them:
+//   - TDN margin invoice only: one TDN invoice for days/hours x TDN's margin
+//   - Doctor's invoice + TDN margin invoice: the doctor's own invoice (their ABN and bank
+//     details, days/hours x their rate, sent by us on their behalf) plus TDN's margin invoice
+//   - One TDN invoice (full client rate): one TDN invoice for days/hours x the client rate
+//     (also what placements saved before the setting existed get)
+// Nothing is ever sent to the hospital from here. Best-effort - failures don't block approval.
 async function createInvoiceAndNotify(admin: any, ts: any, placement: any, doctor: any, hospital: any){
   try {
-    const { data: existing } = await admin.from("invoices").select("id").eq("timesheet_id", ts.id).maybeSingle();
-    if (existing) return; // already created - guards against a double-run
+    const { data: existing } = await admin.from("invoices").select("id").eq("timesheet_id", ts.id).limit(1);
+    if (existing && existing.length) return; // already created - guards against a double-run
 
     const hours = totalHours(ts.entries);
-    const rate = placement?.client_rate != null ? Number(placement.client_rate) : 0;
-    // The client rate is per day on daily-rate placements, so bill days worked, not hours.
+    // Rates are per day on daily-rate placements, so bill days worked, not hours.
     const rateType = String(placement?.rate_type || "");
     const daysWorked = (ts.entries || []).filter((e: any) => parseFloat(e && e.hours) > 0).length;
     const isDaily = rateType === "Daily Rate";
@@ -233,14 +256,22 @@ async function createInvoiceAndNotify(admin: any, ts: any, placement: any, docto
       ` This placement's rate type is "${rateType}", so the quantity (hours) will need changing by hand.`;
     const doctorName = doctor?.name || "the doctor";
     const hospitalName = hospital?.name || "the hospital";
+    const period = `${fmtDate(ts.period_start)} - ${fmtDate(ts.period_end)}`;
+    const mode = [INVOICING_MARGIN_ONLY, INVOICING_SPLIT].includes(placement?.invoicing_mode) ? placement.invoicing_mode : INVOICING_FULL;
 
     const { data: agencyRows } = await admin.from("agency_settings").select("*").limit(1);
     const agency = (agencyRows && agencyRows[0]) || {};
 
-    const fromSnapshot = {
+    const agencySnapshot = {
       name: agency.name || "", contactName: "", abn: agency.abn || "", address: agency.address || "",
       email: agency.email || "", phone: agency.phone || "", gstRegistered: !!agency.gst_registered,
       bankAccountName: agency.bank_account_name || "", bankBsb: agency.bank_bsb || "", bankAccountNumber: agency.bank_account_number || ""
+    };
+    const doctorSnapshot = {
+      name: doctor?.business_name || doctor?.name || "", contactName: doctor?.name || "", abn: doctor?.abn || "",
+      address: doctor?.invoice_address || "", email: doctor?.email || "", phone: doctor?.mobile || doctor?.phone || "",
+      gstRegistered: !!doctor?.gst_registered,
+      bankAccountName: doctor?.bank_account_name || "", bankBsb: doctor?.bank_bsb || "", bankAccountNumber: doctor?.bank_account_number || ""
     };
     const toSnapshot = {
       name: hospitalName,
@@ -250,24 +281,45 @@ async function createInvoiceAndNotify(admin: any, ts: any, placement: any, docto
       poNumber: placement?.po_number || ""
     };
 
-    const invoiceNumber = await nextInvoiceNumber(admin, "agency");
-    const invoiceId = "inv_" + crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+    const drafts: { label: string; number: string; id: string }[] = [];
+    const insertDraft = async (type: string, label: string, description: string, unitPrice: number, gst: boolean, notes: string) => {
+      const invoiceNumber = await nextInvoiceNumber(admin, type);
+      const invoiceId = "inv_" + crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+      const { error: invErr } = await admin.from("invoices").insert({
+        id: invoiceId, type, placement_id: placement?.id || null, doctor_id: ts.doctor_id, hospital_id: ts.hospital_id,
+        invoice_number: invoiceNumber, issue_date: new Date().toISOString().slice(0, 10), due_date: null,
+        status: "Draft",
+        line_items: [{ description, qty, unitPrice }],
+        gst_enabled: gst, notes,
+        from_snapshot: type === "agency" ? agencySnapshot : doctorSnapshot, to_snapshot: toSnapshot,
+        timesheet_id: ts.id,
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString()
+      });
+      if (invErr){ console.error("invoice insert failed", invErr); return; }
+      drafts.push({ label, number: invoiceNumber, id: invoiceId });
+    };
 
-    const { error: invErr } = await admin.from("invoices").insert({
-      id: invoiceId, type: "agency", placement_id: placement?.id || null, doctor_id: ts.doctor_id, hospital_id: ts.hospital_id,
-      invoice_number: invoiceNumber, issue_date: new Date().toISOString().slice(0, 10), due_date: null,
-      status: "Draft",
-      line_items: [{
-        description: `Locum ${unitLabel} - ${doctorName} at ${hospitalName} (${fmtDate(ts.period_start)} - ${fmtDate(ts.period_end)})`,
-        qty, unitPrice: rate
-      }],
-      gst_enabled: !!agency.gst_registered,
-      notes: "Auto-generated from an approved timesheet. Review the rate and add margin, travel or other costs before sending." + rateCheck,
-      from_snapshot: fromSnapshot, to_snapshot: toSnapshot,
-      timesheet_id: ts.id,
-      created_at: new Date().toISOString(), updated_at: new Date().toISOString()
-    });
-    if (invErr){ console.error("invoice insert failed", invErr); return; }
+    if (mode === INVOICING_SPLIT){
+      const docRate = numOrNull(placement?.candidate_rate);
+      await insertDraft("doctor", `${doctorName}'s invoice (their ${unitLabel} x their rate, paid direct to them)`,
+        `Locum services - ${doctorName} at ${hospitalName} (${period})`, docRate ?? 0, !!doctor?.gst_registered,
+        "Auto-generated from an approved timesheet. Sent by The Doctor Network on the doctor's behalf - copy the doctor in when sending." +
+        (docRate === null ? " No doctor rate is saved on the placement, so the unit price needs adding." : "") + rateCheck);
+    }
+    if (mode === INVOICING_FULL){
+      await insertDraft("agency", "TDN invoice (full client rate)",
+        `Locum ${unitLabel} - ${doctorName} at ${hospitalName} (${period})`, numOrNull(placement?.client_rate) ?? 0, !!agency.gst_registered,
+        "Auto-generated from an approved timesheet. Review the rate and add margin, travel or other costs before sending." + rateCheck);
+    } else {
+      const margin = marginPerUnit(placement);
+      const split = numOrNull(placement?.tdn_split_percent);
+      await insertDraft("agency", `TDN margin invoice (${unitLabel} x our margin)`,
+        `Placement fee - ${doctorName} at ${hospitalName} (${period})`, margin ?? 0, !!agency.gst_registered,
+        "Auto-generated from an approved timesheet. Review before sending." +
+        (margin === null ? " The margin couldn't be worked out from the placement's rates, so the unit price needs adding." : "") +
+        (split !== null && split < 100 ? ` This placement has a fee split (TDN ${split}%), so check the amount.` : "") + rateCheck);
+    }
+    if (!drafts.length) return;
 
     // Who to notify: the placement's linked recruiter (their own CRM login email), falling back
     // to a default address for placements saved before the recruiter picker existed.
@@ -279,11 +331,13 @@ async function createInvoiceAndNotify(admin: any, ts: any, placement: any, docto
       recruiterEmail = agency.email;
     }
 
-    const invoiceLink = `${CRM_BASE}#/invoices/${invoiceId}`;
+    const list = drafts.map((d) => `<li style="margin:0 0 8px 0;"><a href="${CRM_BASE}#/invoices/${d.id}" style="color:#2F5D46;font-weight:bold;">${escapeHtml(d.number)}</a> - ${escapeHtml(d.label)}</li>`).join("");
     await sendNotification(admin, {
       to: recruiterEmail,
-      subject: `Invoice ready to review - ${doctorName} at ${hospitalName}`,
-      html: `<p>Hi,</p><p>${escapeHtml(doctorName)}'s hours for ${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))} at ${escapeHtml(hospitalName)} have been approved (${hours} hrs).</p><p>A draft invoice (${escapeHtml(invoiceNumber)}) has been started for you - review the rate, add margin/travel/other costs if needed, then send it on to ${escapeHtml(toSnapshot.email || "the invoicing contact")}:</p><p><a href="${invoiceLink}">Open invoice ${escapeHtml(invoiceNumber)}</a></p>`,
+      subject: `${drafts.length === 1 ? "Invoice" : drafts.length + " invoices"} ready to review - ${doctorName} at ${hospitalName}`,
+      html: `<p>Hi,</p><p>${escapeHtml(doctorName)}'s hours for ${escapeHtml(period)} at ${escapeHtml(hospitalName)} have been approved (${daysWorked} day${daysWorked === 1 ? "" : "s"}, ${hours} hrs).</p>` +
+        `<p>${drafts.length === 1 ? "A draft invoice has" : "Draft invoices have"} been started for you (invoicing: ${escapeHtml(mode)}). Nothing has been sent - review, then send to ${escapeHtml(toSnapshot.email || "the invoicing contact")}:</p><ul style="padding-left:18px;">${list}</ul>` +
+        (mode === INVOICING_SPLIT ? `<p>The doctor is copied in automatically when you send their invoice.</p>` : ""),
       linkedType: "hospital", linkedId: ts.hospital_id
     });
   } catch (e){
