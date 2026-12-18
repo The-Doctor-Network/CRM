@@ -1051,7 +1051,7 @@ var JOB_STATUSES = ["Open","On Hold","Filled","Closed","Cancelled"];
 var PLACEMENT_STATUSES = ["Upcoming","Active","Completed","Cancelled Placement - Client","Cancelled Placement - Candidate"];
 var RATE_TYPES = ["Daily Rate","Hourly Rate","Weekly Rate","Fixed Fee"];
 var PLACEMENT_TYPES = ["Contract","Locum","Permanent","Fixed Term"];
-var TIMESHEET_FREQUENCIES = ["Weekly","Fortnightly","Monthly","End of shift only","Custom"];
+var TIMESHEET_FREQUENCIES = ["Weekly","Fortnightly","Monthly","End of shift only","Custom","Not required"];
 var PAYMENT_MODELS = ["Hospital pays doctor directly","PAYG via payroll provider","The Doctor Network pays doctor directly"];
 // The actual page a doctor/approver opens (static, on the same GitHub Pages host as the CRM).
 // It calls TIMESHEET_API_BASE itself for data - kept separate because Supabase's default
@@ -2941,12 +2941,54 @@ function placementHasRequiredInvoicingContact(fd){
 }
 // Returns a user-facing error string for the first missing required field, or null if the
 // placement form is good to save.
-function placementValidationError(fd){
-  if (!placementHasRequiredApprover(fd)){
-    return "Please add a timesheet approver email - without it, timesheets for this placement can never be sent for approval.";
+// Everything the timesheet workflow needs to run end to end (hours request -> hospital approval
+// -> draft invoice). Works on any getter so the same rules check the form and a saved placement.
+// Returns a list of plain-English gaps; empty means the workflow can run.
+function placementTimesheetGaps(get, doctor){
+  var v = function(k){ return String(get(k)||"").trim(); };
+  var gaps = [];
+  if (v("placementType") === "Permanent") return gaps;
+  var st = v("status");
+  if (st && ["Active","Upcoming"].indexOf(st) < 0) return gaps; // finished or cancelled - nothing left to run
+  var freq = v("timesheetFrequency");
+  if (!freq){ gaps.push("timesheet frequency (choose \"Not required\" if we don't collect timesheets for this one)"); return gaps; }
+  if (freq === "Not required") return gaps;
+  if (!v("startDate")) gaps.push("start date");
+  if (freq === "End of shift only" && !v("endDate")) gaps.push("end date (needed for \"End of shift only\")");
+  if (freq === "Custom" && !(parseFloat(v("timesheetFrequencyCustomDays")) >= 1)) gaps.push("custom frequency (days)");
+  if (!v("timesheetApproverName")) gaps.push("timesheet approver name");
+  if (!v("timesheetApproverEmail")) gaps.push("timesheet approver email");
+  if (!v("rateType")) gaps.push("rate type");
+  if (!(parseFloat(v("clientRate")) > 0)) gaps.push("client rate (the invoice is worked out from it)");
+  if (!v("paymentModel")) gaps.push("payment model");
+  if (!v("billingContact")) gaps.push("invoicing contact name");
+  if (!v("billingEmail")) gaps.push("invoicing contact email");
+  if (doctor){
+    if (!String(doctor.email||"").trim()) gaps.push("the doctor's email on their profile (that's where the hours request goes)");
+    else if (doctor.emailBlocked) gaps.push("the doctor's emails are switched off on their profile, so the hours request can't be sent");
   }
+  return gaps;
+}
+function placementSavedTimesheetGaps(p){
+  if (!p || ["Active","Upcoming"].indexOf(p.status) < 0) return [];
+  return placementTimesheetGaps(function(k){ return p[k]; }, findDoctor(p.doctorId));
+}
+function timesheetGapsBannerHtml(p){
+  var gaps = placementSavedTimesheetGaps(p);
+  if (!gaps.length) return "";
+  return '<div class="note-box" data-ts-gaps style="margin-bottom:16px;border-left:4px solid #F26B4E;background:#FDF1EE;">'+
+    '<strong>Timesheets won\'t run for this placement yet.</strong> Missing: '+gaps.map(escapeHtml).join("; ")+'. '+
+    '<button type="button" class="link-add" data-action="open-edit-placement" data-id="'+p.id+'">Add the missing details</button></div>';
+}
+// Returns a user-facing error string for the first missing required field, or null if the
+// placement form is good to save.
+function placementValidationError(fd){
   if (!placementHasRequiredInvoicingContact(fd)){
     return "Please add an invoicing contact name and email - without it, there's nowhere to send the invoice.";
+  }
+  var gaps = placementTimesheetGaps(function(k){ return fd.get(k); }, findDoctor(fd.get("doctorId")));
+  if (gaps.length){
+    return "Can't save yet - the timesheet workflow needs: " + gaps.join("; ") + ".";
   }
   return null;
 }
@@ -7635,6 +7677,7 @@ function renderPlacementDetailsTab(p, doc, hosp){
   var cf = p.customFields || {};
 
   var col1 = '<div class="placement-col">';
+  col1 += timesheetGapsBannerHtml(p);
   col1 += readinessPanelHtml(p);
   col1 += '<div class="panel" style="margin-top:16px;">'+panelHead("Candidate Details", p.id)+'<div class="field-grid">'+
     fieldItemRaw("Name", doc ? '<a href="#/doctors/'+doc.id+'">'+escapeHtml(doc.name)+'</a>' : '-')+
@@ -8553,18 +8596,18 @@ function addPlacementModalHtml(existing, prefill){
 
     '<div class="form-section-title">Timesheet &amp; payment</div>'+
     '<div class="two-col">'+
-      '<div class="form-row"><label>Timesheet approver name</label><input type="text" name="timesheetApproverName" placeholder="Who confirms the doctor'+"'"+'s hours" value="'+escapeHtml(p.timesheetApproverName)+'" /></div>'+
+      '<div class="form-row"><label>Timesheet approver name'+(p.placementType==="Permanent"?"":' <span style="color:#B4553F;">*</span>')+'</label><input type="text" name="timesheetApproverName" placeholder="Who confirms the doctor'+"'"+'s hours" value="'+escapeHtml(p.timesheetApproverName)+'" /></div>'+
       '<div class="form-row"><label>Timesheet approver email'+(p.placementType==="Permanent"?"":' <span style="color:#B4553F;">*</span>')+'</label><input type="email" name="timesheetApproverEmail" value="'+escapeHtml(p.timesheetApproverEmail)+'" /></div>'+
     '</div>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Timesheet approver phone</label><input type="text" name="timesheetApproverPhone" value="'+escapeHtml(p.timesheetApproverPhone)+'" /></div>'+
-      '<div class="form-row"><label>Timesheet frequency</label><select name="timesheetFrequency">'+selectOptionsHtml(TIMESHEET_FREQUENCIES, p.timesheetFrequency, "Select...")+'</select></div>'+
+      '<div class="form-row"><label>Timesheet frequency'+(p.placementType==="Permanent"?"":' <span style="color:#B4553F;">*</span>')+'</label><select name="timesheetFrequency">'+selectOptionsHtml(TIMESHEET_FREQUENCIES, p.timesheetFrequency, "Select...")+'</select></div>'+
     '</div>'+
     '<div class="two-col">'+
       '<div class="form-row"><label>Custom frequency (days)</label><input type="number" min="1" step="1" name="timesheetFrequencyCustomDays" placeholder="Only if frequency is Custom" value="'+escapeHtml(p.timesheetFrequencyCustomDays)+'" /></div>'+
       '<div class="form-row"><label>Payment model</label><select name="paymentModel">'+selectOptionsHtml(PAYMENT_MODELS, p.paymentModel, "Select...")+'</select></div>'+
     '</div>'+
-    '<div class="note-box" style="margin-bottom:12px;">These drive when we ask the doctor to confirm their hours, who signs off the timesheet, and how the resulting invoice or payroll notice gets generated - coming in a later update. Approver email is required for every placement type except Permanent - without it, a submitted timesheet has no one to send it to for approval.</div>'+
+    '<div class="note-box" style="margin-bottom:12px;">These drive when we ask the doctor to confirm their hours, who signs off the timesheet, and the draft invoice that follows. For every active or upcoming placement except Permanent, you must choose a timesheet frequency. Unless that is &quot;Not required&quot;, the approver name and email, rate type, client rate, payment model and invoicing contact are all required too, and the doctor needs an email on their profile.</div>'+
 
     '<div class="form-section-title">Status</div>'+
     '<div class="form-row"><label>Placement status</label><select name="status">'+PLACEMENT_STATUSES.map(function(s){return '<option '+(s===p.status?"selected":"")+'>'+s+'</option>';}).join("")+'</select></div>'+
