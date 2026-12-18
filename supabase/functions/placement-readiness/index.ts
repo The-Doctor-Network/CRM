@@ -41,9 +41,9 @@ function itemsFor(p: any): Item[] {
   const st = (v: string | null, permDefault: boolean) => v || (perm && permDefault ? "Not needed" : "Not started");
   return [
     { key: "cred", label: "Credentialing", status: st(p.cred_status, false), note: p.cred_outstanding || "" },
-    { key: "travel", label: "Travel", status: st(p.travel_status, true), note: "" },
-    { key: "vehicle", label: "Car hire", status: st(p.vehicle_status, true), note: "" },
-    { key: "accommodation", label: "Accommodation", status: st(p.accommodation_status, true), note: "" },
+    { key: "travel", label: "Travel", status: st(p.travel_status, true), note: p.travel_note || "" },
+    { key: "vehicle", label: "Car hire", status: st(p.vehicle_status, true), note: p.vehicle_note || "" },
+    { key: "accommodation", label: "Accommodation", status: st(p.accommodation_status, true), note: p.accommodation_note || "" },
   ];
 }
 const openText = (r: Row) => r.open.map((i) => `${i.label}: ${i.status}${i.note ? " (" + i.note + ")" : ""}`).join("; ");
@@ -72,7 +72,7 @@ Deno.serve(async (req) => {
   try {
     const today = sydneyToday();
     const { data: pl, error } = await admin.from("placements")
-      .select("id, doctor_id, hospital_id, placement_type, status, start_date, cred_status, cred_outstanding, travel_status, vehicle_status, accommodation_status, readiness_start_emailed_at, readiness_4wk_emailed_at")
+      .select("id, doctor_id, hospital_id, placement_type, status, start_date, cred_status, cred_outstanding, travel_status, vehicle_status, accommodation_status, travel_note, vehicle_note, accommodation_note, readiness_start_emailed_at, readiness_4wk_emailed_at")
       .in("status", ["Upcoming", "Active"]);
     if (error) throw error;
     const all = pl || [];

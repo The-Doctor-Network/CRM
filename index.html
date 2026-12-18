@@ -2240,7 +2240,7 @@ function placementToRow(p){
     booking_route: p.bookingRoute||null, split_agency_name: p.splitAgencyName||null, tdn_split_percent: numOrNull(p.tdnSplitPercent),
     second_recruiter_user_id: p.secondRecruiterUserId||null, second_recruiter_percent: numOrNull(p.secondRecruiterPercent),
     travel_notes: p.travelNotes||null, oncall_notes: p.oncallNotes||null, vehicle_notes: p.vehicleNotes||null, accommodation_notes: p.accommodationNotes||null,
-    cred_status: p.credStatus||null, cred_outstanding: p.credOutstanding||null, travel_status: p.travelStatus||null, vehicle_status: p.vehicleStatus||null, accommodation_status: p.accommodationStatus||null,
+    cred_status: p.credStatus||null, cred_outstanding: p.credOutstanding||null, travel_note: p.travelNote||null, vehicle_note: p.vehicleNote||null, accommodation_note: p.accommodationNote||null, travel_status: p.travelStatus||null, vehicle_status: p.vehicleStatus||null, accommodation_status: p.accommodationStatus||null,
     agency_fee_text: p.agencyFeeText||null, client_contact_name: p.clientContactName||null, client_contact_email: p.clientContactEmail||null,
     days_of_week: p.daysOfWeek||[], split_fees: p.splitFees||[], custom_fields: p.customFields||{},
     created_at: new Date(p.createdAt||Date.now()).toISOString(),
@@ -2277,7 +2277,7 @@ function rowToPlacement(r){
     bookingRoute: r.booking_route||"", splitAgencyName: r.split_agency_name||"", tdnSplitPercent: numStr(r.tdn_split_percent),
     secondRecruiterUserId: r.second_recruiter_user_id||"", secondRecruiterPercent: numStr(r.second_recruiter_percent),
     travelNotes: r.travel_notes||"", oncallNotes: r.oncall_notes||"", vehicleNotes: r.vehicle_notes||"", accommodationNotes: r.accommodation_notes||"",
-    credStatus: r.cred_status||"", credOutstanding: r.cred_outstanding||"", travelStatus: r.travel_status||"", vehicleStatus: r.vehicle_status||"", accommodationStatus: r.accommodation_status||"",
+    credStatus: r.cred_status||"", credOutstanding: r.cred_outstanding||"", travelNote: r.travel_note||"", vehicleNote: r.vehicle_note||"", accommodationNote: r.accommodation_note||"", travelStatus: r.travel_status||"", vehicleStatus: r.vehicle_status||"", accommodationStatus: r.accommodation_status||"",
     agencyFeeText: r.agency_fee_text||"", clientContactName: r.client_contact_name||"", clientContactEmail: r.client_contact_email||"",
     daysOfWeek: r.days_of_week||[], splitFees: r.split_fees||[], customFields: r.custom_fields||{},
     createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
@@ -2891,7 +2891,7 @@ var PLACEMENT_FIELD_KEYS = [
   "status","applicantStatus","jobStatusLabel",
   "placementSummary","termsFileName","recruiter","recruiterUserId",
   "travelNotes","oncallNotes","vehicleNotes","accommodationNotes","agencyFeeText","clientContactName","clientContactEmail",
-  "credStatus","credOutstanding","travelStatus","vehicleStatus","accommodationStatus",
+  "credStatus","credOutstanding","travelStatus","vehicleStatus","accommodationStatus","travelNote","vehicleNote","accommodationNote",
   "marginType","marginPercent","invoiceFrequency","clientPaymentTermsDays","hoursPerDay","permSalary","permFeePercent","permFlatFee","bookingRoute","splitAgencyName","tdnSplitPercent","secondRecruiterUserId","secondRecruiterPercent"
 ];
 function placementFromData(data){
@@ -7617,10 +7617,10 @@ function fieldItemRaw(label, html, full){
 // often inside 4 weeks of the start date), using exactly these rules.
 var READINESS_STATUSES = ["Not started","In progress","Done","Not needed"];
 var READINESS_ITEMS = [
-  { field:"credStatus", label:"Credentialing", permDefault:false },
-  { field:"travelStatus", label:"Travel", permDefault:true },
-  { field:"vehicleStatus", label:"Car hire", permDefault:true },
-  { field:"accommodationStatus", label:"Accommodation", permDefault:true }
+  { field:"credStatus", label:"Credentialing", permDefault:false, noteField:"credOutstanding", noteCol:"cred_outstanding", notePh:"What's outstanding? e.g. waiting on 2 references" },
+  { field:"travelStatus", label:"Travel", permDefault:true, noteField:"travelNote", noteCol:"travel_note", notePh:"Add a note, e.g. flight there booked, return still to book" },
+  { field:"vehicleStatus", label:"Car hire", permDefault:true, noteField:"vehicleNote", noteCol:"vehicle_note", notePh:"Add a note, e.g. booked with Hertz, pick-up at airport" },
+  { field:"accommodationStatus", label:"Accommodation", permDefault:true, noteField:"accommodationNote", noteCol:"accommodation_note", notePh:"Add a note, e.g. hospital arranging, waiting on address" }
 ];
 function readinessStatus(p, item){
   return p[item.field] || (isPermPlacement(p) && item.permDefault ? "Not needed" : "Not started");
@@ -7643,7 +7643,7 @@ function readinessPanelHtml(p){
     var st = readinessStatus(p, it);
     return '<div class="rd-row"><span class="rd-label">'+it.label+'</span>'+
       '<select class="rd-status rd-'+st.toLowerCase().replace(/\s+/g,"-")+'" data-id="'+p.id+'" data-field="'+it.field+'" aria-label="'+it.label+' status">'+selectOptionsHtml(READINESS_STATUSES, st)+'</select></div>'+
-      (it.field === "credStatus" ? '<div class="rd-row rd-note-row"><span class="rd-label"></span><input type="text" class="rd-note" data-id="'+p.id+'" value="'+escapeHtml(p.credOutstanding||"")+'" placeholder="What\'s outstanding? e.g. waiting on 2 references" aria-label="Credentialing: what\'s outstanding" /></div>' : '');
+      '<div class="rd-row rd-note-row"><span class="rd-label"></span><input type="text" class="rd-note" data-id="'+p.id+'" data-note-field="'+it.noteField+'" value="'+escapeHtml(p[it.noteField]||"")+'" placeholder="'+escapeHtml(it.notePh)+'" aria-label="'+it.label+' note" /></div>';
   }).join("");
   return '<div class="panel">'+'<h2>Readiness '+readinessChipHtml(p)+'</h2>'+rows+
     '<div style="font-size:12px;color:var(--ink-400);margin-top:8px;">Changes save straight away. Anything not Done or Not needed is listed in your Monday readiness email, and flagged once the start date is within 4 weeks.</div></div>';
@@ -9948,8 +9948,12 @@ document.addEventListener("change", function(e){
           toast(e.target.getAttribute("aria-label").replace(" status","") + ": " + e.target.value + ".");
         }
       } else {
-        rdP.credOutstanding = e.target.value.trim();
-        sbUpdate("placements", rdP.id, { cred_outstanding: rdP.credOutstanding || null });
+        var rdItem = READINESS_ITEMS.filter(function(it){ return it.noteField === e.target.getAttribute("data-note-field"); })[0];
+        if (rdItem){
+          rdP[rdItem.noteField] = e.target.value.trim();
+          var rdNoteUpd = {}; rdNoteUpd[rdItem.noteCol] = rdP[rdItem.noteField] || null;
+          sbUpdate("placements", rdP.id, rdNoteUpd);
+        }
         toast("Saved.");
       }
       persist(); render();
