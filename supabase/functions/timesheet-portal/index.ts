@@ -42,6 +42,9 @@ const CRM_BASE = "https://the-doctor-network.github.io/CRM/";
 // Fallback recipient for the invoice-ready notification when a placement has no recruiter
 // linked yet (legacy placements saved before the recruiter picker existed).
 const FALLBACK_RECRUITER_EMAIL = "cydney@thedoctornetwork.com.au";
+// Replies to any timesheet email (doctor or hospital approver) come back to the recruiter.
+const REPLY_TO = "cydney@thedoctornetwork.com.au";
+const PHONE = "0426 816 176";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -98,6 +101,58 @@ function workedHours(start: unknown, end: unknown, breakMins: number){
   return Math.round(mins / 60 * 100) / 100;
 }
 
+function fmtTime(v: unknown){
+  const t = parseHM(v);
+  if (t === null) return "";
+  const h = Math.floor(t / 60), m = t % 60;
+  return `${h % 12 === 0 ? 12 : h % 12}:${m < 10 ? "0" : ""}${m}${h >= 12 ? "pm" : "am"}`;
+}
+
+function firstName(name: unknown){
+  return String(name ?? "").trim().replace(/^dr\.?\s+/i, "").split(/\s+/)[0] || "";
+}
+
+// TDN-branded email shell (same look as the "confirm your hours" email): wordmark header,
+// body, optional green button, team sign-off and a copy-paste link in the footer.
+function brandedEmail(inner: string, button?: { label: string; url: string }, after = ""){
+  const btn = button ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:20px 0 22px 0;"><tr><td bgcolor="#2F5D46" style="background:#2F5D46;border-radius:999px;"><a href="${button.url}" style="display:inline-block;padding:12px 26px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;">${escapeHtml(button.label)}</a></td></tr></table>` : "";
+  const foot = button ? `<br>Button not working? Copy this link into your browser: <a href="${button.url}" style="color:#2F5D46;word-break:break-all;">${button.url}</a>` : "";
+  return `<div style="background:#F6F5F0;padding:24px 12px;font-family:Arial,Helvetica,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background:#ffffff;border-radius:14px;border:1px solid #E4E2DA;">
+<tr><td style="padding:22px 28px 16px 28px;border-bottom:3px solid #2F5D46;"><span style="font-family:Arial,Helvetica,sans-serif;font-size:22px;font-weight:bold;color:#1F2A24;letter-spacing:-0.3px;">The D<span style="color:#F26B4E;">o</span>ct<span style="color:#F26B4E;">o</span>r Network</span></td></tr>
+<tr><td style="padding:24px 28px 8px 28px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:24px;color:#1F2A24;">
+${inner}${btn}${after}
+<p style="margin:0 0 14px 0;">Any questions, just reply to this email or call us on ${PHONE}.</p>
+<p style="margin:0 0 20px 0;">Thanks,<br><b>The Doctor Network team</b></p>
+</td></tr>
+<tr><td style="padding:14px 28px 18px 28px;border-top:1px solid #E4E2DA;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;color:#7A8079;">The Doctor Network &nbsp;|&nbsp; <a href="https://thedoctornetwork.com.au" style="color:#2F5D46;">thedoctornetwork.com.au</a>${foot}</td></tr>
+</table></td></tr></table></div>`;
+}
+const P = 'style="margin:0 0 14px 0;"';
+
+// The hours preview shown in the approver's email: one row per day worked, then the total.
+function hoursTableHtml(entries: any[]){
+  const worked = (entries || []).filter((e: any) => parseFloat(e && e.hours) > 0);
+  const td = 'style="padding:8px 10px;border-bottom:1px solid #EEECE4;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1F2A24;"';
+  const th = 'align="left" style="padding:8px 10px;background:#F4F8F5;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#5C665F;"';
+  const rows = worked.map((e: any) => {
+    const d = new Date(e.date + "T00:00:00Z");
+    const day = d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+    const a = parseHM(e.start), b = parseHM(e.end);
+    const times = a !== null && b !== null ? `${fmtTime(e.start)} - ${fmtTime(e.end)}${b <= a ? " (overnight)" : ""}` : "";
+    const brk = parseInt(e.breakMins, 10) > 0 ? `${parseInt(e.breakMins, 10)} min` : "-";
+    const note = e.notes ? `<br><span style="font-size:12px;color:#5C665F;">Note: ${escapeHtml(e.notes)}</span>` : "";
+    return `<tr><td ${td}>${escapeHtml(day)}${note}</td><td ${td}>${escapeHtml(times)}</td><td ${td}>${brk}</td><td ${td} align="right"><b>${parseFloat(e.hours)}</b></td></tr>`;
+  }).join("");
+  const total = Math.round(totalHours(worked) * 100) / 100;
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 4px 0;border:1px solid #E4E2DA;border-radius:8px;border-collapse:separate;overflow:hidden;">
+<tr><th ${th}>Day</th><th ${th}>Start - finish</th><th ${th}>Unpaid break</th><th ${th} align="right">Hours</th></tr>
+${rows}
+<tr><td colspan="3" style="padding:10px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1F2A24;"><b>Total: ${worked.length} day${worked.length === 1 ? "" : "s"}</b></td><td align="right" style="padding:10px;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#2F5D46;white-space:nowrap;"><b>${total} hrs</b></td></tr>
+</table>`;
+}
+
 // The doctor's "usual day", used to pre-fill their form: taken from their last submitted
 // timesheet for this placement, otherwise from the placement's own start/finish times and days.
 async function usualDay(admin: any, ts: any, placement: any){
@@ -129,7 +184,7 @@ async function sendNotification(admin: any, opts: { to: string; subject: string;
     const resendRes = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { "Authorization": `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: RESEND_FROM_EMAIL, to: [opts.to], subject: opts.subject, html: opts.html })
+      body: JSON.stringify({ from: RESEND_FROM_EMAIL, to: [opts.to], reply_to: REPLY_TO, subject: opts.subject, html: opts.html })
     });
     const resendJson = await resendRes.json().catch(() => ({} as any));
     await admin.from("sent_emails").insert({
@@ -334,8 +389,14 @@ Deno.serve(async (req: Request) => {
         const approverLink = `${PORTAL_PAGE_BASE}?token=${ts.approver_token}`;
         await sendNotification(admin, {
           to: placement.timesheet_approver_email,
-          subject: `Timesheet ready for your confirmation - ${doctorName}`,
-          html: `<p>Hi ${escapeHtml(placement.timesheet_approver_name || "")},</p><p>${escapeHtml(doctorName)}'s hours for ${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))} at ${escapeHtml(hospitalName)} are ready for your review:</p><p><a href="${approverLink}">Review and confirm hours</a></p>`,
+          subject: `Hours to approve - ${doctorName}, ${fmtDate(ts.period_start)} to ${fmtDate(ts.period_end)}`,
+          html: brandedEmail(
+            `<p ${P}>Hi ${escapeHtml(firstName(placement.timesheet_approver_name) || "there")},</p>` +
+            `<p ${P}><b>${escapeHtml(doctorName)}</b> has submitted their hours at <b>${escapeHtml(hospitalName)}</b> for <b>${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))}</b>. Here's what they've entered:</p>` +
+            hoursTableHtml(updatedEntries),
+            { label: "Review and approve hours", url: approverLink },
+            `<p ${P}>It takes under a minute: check the hours, type your name and press Approve. If anything doesn't look right, you can request changes instead and we'll ask the doctor to fix it.</p>`
+          ),
           linkedType: "hospital", linkedId: ts.hospital_id
         });
         await admin.from("timesheets").update({ approver_link_sent_at: new Date().toISOString() }).eq("id", ts.id);
@@ -371,7 +432,10 @@ Deno.serve(async (req: Request) => {
         await sendNotification(admin, {
           to: doctorRow.email,
           subject: `Your hours have been approved - ${fmtDate(ts.period_start)} to ${fmtDate(ts.period_end)}`,
-          html: `<p>Hi ${escapeHtml(doctorName)},</p><p>Your hours for ${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))} at ${escapeHtml(hospitalName)} have been approved by ${escapeHtml(approverName)}. Thanks!</p>`,
+          html: brandedEmail(
+            `<p ${P}>Hi ${escapeHtml(doctorRow.first_name || firstName(doctorName) || "there")},</p>` +
+            `<p ${P}>Good news - your hours at <b>${escapeHtml(hospitalName)}</b> for <b>${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))}</b> have been approved by ${escapeHtml(approverName)}. There's nothing more you need to do for this period.</p>`
+          ),
           linkedType: "doctor", linkedId: ts.doctor_id
         });
       }
@@ -390,7 +454,13 @@ Deno.serve(async (req: Request) => {
         await sendNotification(admin, {
           to: doctorRow.email,
           subject: `Changes needed on your timesheet - ${fmtDate(ts.period_start)} to ${fmtDate(ts.period_end)}`,
-          html: `<p>Hi ${escapeHtml(doctorName)},</p><p>${escapeHtml(approverName)} has asked for a change to your hours for ${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))} at ${escapeHtml(hospitalName)}${changeNotes ? ": \"" + escapeHtml(changeNotes) + "\"" : "."}</p><p><a href="${doctorLink}">Update my hours</a></p>`,
+          html: brandedEmail(
+            `<p ${P}>Hi ${escapeHtml(doctorRow.first_name || firstName(doctorName) || "there")},</p>` +
+            `<p ${P}>${escapeHtml(approverName)} has asked for a change to your hours at <b>${escapeHtml(hospitalName)}</b> for <b>${escapeHtml(fmtDate(ts.period_start))} to ${escapeHtml(fmtDate(ts.period_end))}</b>${changeNotes ? ":" : "."}</p>` +
+            (changeNotes ? `<p style="margin:0 0 14px 0;padding:10px 14px;background:#F4F8F5;border-left:4px solid #2F5D46;">${escapeHtml(changeNotes)}</p>` : "") +
+            `<p ${P}>Your hours are saved - just open them, fix what's needed and submit again.</p>`,
+            { label: "Update my hours", url: doctorLink }
+          ),
           linkedType: "doctor", linkedId: ts.doctor_id
         });
       }
