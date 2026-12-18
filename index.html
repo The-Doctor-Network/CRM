@@ -3061,7 +3061,7 @@ function addTimesheet(data){
   var t = {
     id: uid("ts"), placementId: data.placementId, doctorId: data.doctorId, hospitalId: data.hospitalId,
     periodStart: data.periodStart, periodEnd: data.periodEnd,
-    entries: dates.map(function(dt){ return { date: dt, hours: "", notes: "" }; }),
+    entries: dates.map(function(dt){ return { date: dt, start: "", end: "", breakMins: "", hours: "", notes: "" }; }),
     status: "Draft", createdAt: Date.now(), updatedAt: Date.now(), submittedBy: "",
     doctorToken: secureToken(), approverToken: secureToken(),
     doctorLinkSentAt: null, approverLinkSentAt: null,
@@ -3083,6 +3083,30 @@ function updateTimesheetEntryField(id, date, field, value){
   entry[field] = value;
   t.updatedAt = Date.now();
   sbUpdate("timesheets", id, timesheetToRow(t));
+}
+// Hours between a start and finish time ("HH:MM"), less an unpaid break. A finish at or before
+// the start means an overnight shift. Mirrors the doctor's timesheet page. Null if unworkable.
+function tsWorkedHours(start, end, breakMins){
+  var hm = function(v){ var m = /^(\d{1,2}):(\d{2})/.exec(String(v||"").trim()); if (!m) return null; return (+m[1])*60 + (+m[2]); };
+  var a = hm(start), b = hm(end);
+  if (a === null || b === null) return null;
+  var mins = b - a; if (mins <= 0) mins += 1440;
+  mins -= (parseInt(breakMins,10) || 0);
+  if (mins <= 0) return null;
+  return Math.round(mins/60*100)/100;
+}
+// Saves a start/finish/break change and re-works that day's hours. Returns the new hours value.
+function updateTimesheetEntryTime(id, date, field, value){
+  var t = findTimesheet(id); if (!t) return null;
+  var entry = null;
+  for (var i=0;i<t.entries.length;i++){ if (t.entries[i].date===date){ entry = t.entries[i]; break; } }
+  if (!entry) return null;
+  entry[field] = value;
+  if (!entry.start && !entry.end){ entry.hours = ""; }
+  else { var h = tsWorkedHours(entry.start, entry.end, entry.breakMins); if (h !== null) entry.hours = String(h); }
+  t.updatedAt = Date.now();
+  sbUpdate("timesheets", id, timesheetToRow(t));
+  return entry.hours;
 }
 function updateTimesheetStatus(id, status){
   var t = findTimesheet(id); if (!t) return;
@@ -3243,7 +3267,7 @@ function timesheetEmailBody(t){
   lines.push("");
   (t.entries||[]).forEach(function(e){
     if (e.hours !== "" && e.hours !== undefined && e.hours !== null){
-      lines.push(fmtDate(e.date) + "  " + e.hours + " hrs" + (e.notes ? "  (" + e.notes + ")" : ""));
+      lines.push(fmtDate(e.date) + "  " + (e.start && e.end ? e.start + "-" + e.end + (parseInt(e.breakMins,10) > 0 ? " (" + parseInt(e.breakMins,10) + " min break)" : "") + "  " : "") + e.hours + " hrs" + (e.notes ? "  (" + e.notes + ")" : ""));
     }
   });
   lines.push("");
@@ -7874,12 +7898,15 @@ function renderTimesheetDetail(id){
   '</div></div>';
 
   html += '<div class="panel" style="margin-top:16px;"><h2>Hours<span class="cnt">'+workedDays+' day(s) worked</span></h2>';
-  html += '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Hours</th><th>Notes</th></tr></thead><tbody>';
+  html += '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Day</th><th>Start</th><th>Finish</th><th>Unpaid break (min)</th><th>Hours</th><th>Notes</th></tr></thead><tbody>';
   var editable = t.status === "Draft" || t.status === "Changes requested";
   (t.entries||[]).forEach(function(e){
     var dow = "";
     try { dow = new Date(e.date+"T00:00:00").toLocaleDateString(undefined,{weekday:"short"}); } catch(err){ dow = ""; }
     html += '<tr><td class="mono">'+fmtDate(e.date)+'</td><td>'+escapeHtml(dow)+'</td>'+
+      '<td><input type="time" class="ts-time" data-field="start" data-id="'+t.id+'" data-date="'+e.date+'" value="'+escapeHtml(e.start||"")+'" '+(editable?"":"disabled")+' /></td>'+
+      '<td><input type="time" class="ts-time" data-field="end" data-id="'+t.id+'" data-date="'+e.date+'" value="'+escapeHtml(e.end||"")+'" '+(editable?"":"disabled")+' /></td>'+
+      '<td><input type="number" min="0" max="600" step="5" class="ts-time" data-field="breakMins" style="width:80px;" data-id="'+t.id+'" data-date="'+e.date+'" value="'+escapeHtml(e.breakMins||"")+'" '+(editable?"":"disabled")+' /></td>'+
       '<td><input type="number" min="0" max="24" step="0.25" class="ts-hours" style="width:80px;" data-id="'+t.id+'" data-date="'+e.date+'" value="'+escapeHtml(e.hours)+'" '+(editable?"":"disabled")+' /></td>'+
       '<td><input type="text" class="ts-notes" data-id="'+t.id+'" data-date="'+e.date+'" value="'+escapeHtml(e.notes)+'" '+(editable?"":"disabled")+' /></td>'+
     '</tr>';
@@ -9861,6 +9888,13 @@ document.addEventListener("change", function(e){
     document.getElementById("bulk-subject").value = t ? t.subject : "";
     document.getElementById("bulk-body").value = t ? t.body : "";
     updateBulkPreview();
+    return;
+  }
+  if (e.target.classList && e.target.classList.contains("ts-time")){
+    var tsNewHours = updateTimesheetEntryTime(e.target.getAttribute("data-id"), e.target.getAttribute("data-date"), e.target.getAttribute("data-field"), e.target.value);
+    var tsRow = e.target.closest("tr"), tsHoursEl = tsRow && tsRow.querySelector(".ts-hours");
+    if (tsHoursEl && tsNewHours !== null) tsHoursEl.value = tsNewHours;
+    persist();
     return;
   }
   if (e.target.classList && e.target.classList.contains("ts-hours")){
