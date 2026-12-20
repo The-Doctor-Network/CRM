@@ -1024,7 +1024,7 @@ var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 var state = {
   doctors: [], hospitals: [], clients: [], jobs: [], placements: [], notes: [],
-  documents: [], tasks: [], timesheets: [], invoices: [], emailTemplates: [], sentEmails: [], crmUsers: [], jobInterests: [],
+  documents: [], tasks: [], timesheets: [], invoices: [], placementCosts: [], emailTemplates: [], sentEmails: [], crmUsers: [], jobInterests: [],
   campaigns: [], campaignRecipients: [], candidateAgreements: [], clientSurveys: [], folders: [], folderMembers: [], activeDoctors: [], placementConfirmations: [],
   ui: { lastHash: "" },
   meta: { seq: 1, invoiceSeq: 1000 },
@@ -2517,8 +2517,10 @@ function loadInitialData(){
     sbFetchAll("market_coverage"),
     sbFetchAll("job_submissions"),
     sbFetchAll("doctor_compliance"),
-    sbFetchAll("referral_consents")
+    sbFetchAll("referral_consents"),
+    sbFetchAll("placement_costs")
   ]).then(function(results){
+    state.placementCosts = (results[results.length-1]||[]).map(rowToCost);
     state.doctors = (results[0]||[]).map(rowToDoctor);
     state.hospitals = (results[1]||[]).map(rowToHospital);
     state.clients = (results[2]||[]).map(rowToClient);
@@ -7658,6 +7660,7 @@ function placementTabs(id, active){
     '<a href="#/placements/'+id+'/details" class="'+(active==="details"?"active":"")+'">Details</a>'+
     '<a href="#/placements/'+id+'/timesheets" class="'+(active==="timesheets"?"active":"")+'">Timesheets</a>'+
     '<a href="#/placements/'+id+'/invoices" class="'+(active==="invoices"?"active":"")+'">Invoices</a>'+
+    '<a href="#/placements/'+id+'/costs" class="'+(active==="costs"?"active":"")+'">Costs'+(costsForPlacement(id).length ? " ("+costsForPlacement(id).length+")" : "")+'</a>'+
     '<a href="#/placements/'+id+'/tasks" class="'+(active==="tasks"?"active":"")+'">Tasks</a>'+
     '<a href="#/placements/'+id+'/activity" class="'+(active==="activity"?"active":"")+'">Activity</a>'+
     '<a href="#/placements/'+id+'/documents" class="'+(active==="documents"?"active":"")+'">Documents</a>'+
@@ -7699,6 +7702,7 @@ function renderPlacementDetail(id, tab){
   else if (tab === "audit"){ html += renderPlacementAuditTab(p); }
   else if (tab === "timesheets"){ html += renderPlacementTimesheetsTab(p); }
   else if (tab === "invoices"){ html += renderPlacementInvoicesTab(p); }
+  else if (tab === "costs"){ html += renderPlacementCostsTab(p); }
   else { html += renderPlacementDetailsTab(p, doc, hosp); }
 
   html += '</div></div>';
@@ -7834,6 +7838,187 @@ function renderPlacementDocumentsTab(p){
   }
   html += '</div>';
   return html;
+}
+
+/* ---------- placement costs (travel, accommodation, car hire) ---------- */
+// Each cost is one booking: who paid, who ends up covering it, and whether it has been claimed
+// back from the hospital. Costs are claimed at cost - no margin is added.
+var COST_TYPES = ["Flight","Accommodation","Car hire","Other"];
+var COST_PAID_BY = ["TDN","The doctor","Hospital direct"];
+var COST_COVERED_BY = ["Hospital","TDN","Doctor"];
+var COST_COVERED_LABELS = { "Hospital":"Claim from hospital", "TDN":"TDN absorbs", "Doctor":"Doctor covers" };
+function rowToCost(r){
+  return { id: r.id, placementId: r.placement_id, costType: r.cost_type||"Other", description: r.description||"", amount: r.amount === null || r.amount === undefined ? "" : Number(r.amount),
+    bookingRef: r.booking_ref||"", dateFrom: r.date_from||"", dateTo: r.date_to||"", booked: r.booked !== false, paidBy: r.paid_by||"TDN", coveredBy: r.covered_by||"Hospital",
+    paidDate: r.paid_date||"", invoiceId: r.invoice_id||"", recoveredAt: r.recovered_at||"", doctorReimbursedAt: r.doctor_reimbursed_at||"", notes: r.notes||"",
+    createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now() };
+}
+function costToRow(c){
+  return { id: c.id, placement_id: c.placementId, cost_type: c.costType, description: c.description||null, amount: c.amount === "" || c.amount === null ? null : Number(c.amount),
+    booking_ref: c.bookingRef||null, date_from: c.dateFrom||null, date_to: c.dateTo||null, booked: !!c.booked, paid_by: c.paidBy, covered_by: c.coveredBy,
+    paid_date: c.paidDate||null, invoice_id: c.invoiceId||null, recovered_at: c.recoveredAt||null, doctor_reimbursed_at: c.doctorReimbursedAt||null, notes: c.notes||null,
+    created_by: getViewerName(), updated_at: new Date().toISOString() };
+}
+function findCost(id){ var l = state.placementCosts||[]; for (var i=0;i<l.length;i++){ if (l[i].id===id) return l[i]; } return null; }
+function costsForPlacement(pid){
+  return (state.placementCosts||[]).filter(function(c){ return c.placementId === pid; })
+    .sort(function(a,b){ return (a.dateFrom||"9999") < (b.dateFrom||"9999") ? -1 : (a.dateFrom||"9999") > (b.dateFrom||"9999") ? 1 : a.createdAt - b.createdAt; });
+}
+function costAmount(c){ var n = parseFloat(c.amount); return isNaN(n) ? 0 : n; }
+function costInvoice(c){ return c.invoiceId ? findInvoice(c.invoiceId) : null; }
+// A cost still to be claimed: TDN or the doctor paid, the hospital covers it, and it isn't on an invoice yet.
+function costIsUnclaimed(c){ return c.booked && c.coveredBy === "Hospital" && c.paidBy !== "Hospital direct" && costAmount(c) > 0 && !costInvoice(c) && !c.recoveredAt; }
+function costReceipts(c){ return documentsFor("placement_cost", c.id); }
+function costIcon(t){ return t === "Flight" ? "&#9992;" : t === "Accommodation" ? "&#127968;" : t === "Car hire" ? "&#128663;" : "&#128179;"; }
+function costChip(text, tone){
+  var tones = { warn:"background:#FBF0DC;color:#7A5200;", bad:"background:#FDF1EE;color:#B4432B;", ok:"background:#E9F3EC;color:#2F5D46;", info:"background:#E8F0FB;color:#1E4FD8;", plain:"background:var(--bg-soft,#F1F2F4);color:var(--ink-600,#555);" };
+  return '<span style="display:inline-block;font-size:12px;padding:2px 9px;border-radius:999px;margin:0 6px 4px 0;'+(tones[tone]||tones.plain)+'">'+escapeHtml(text)+'</span>';
+}
+function costChipsHtml(c){
+  var chips = "";
+  if (!c.booked) return costChip("To book", "bad");
+  if (c.paidBy === "Hospital direct") chips += costChip("Hospital paid direct", "plain");
+  else if (c.coveredBy === "Hospital"){
+    var inv = costInvoice(c);
+    if (c.recoveredAt) chips += costChip("Paid back by hospital", "ok");
+    else if (inv) chips += costChip((inv.status === "Paid" ? "Paid back - " : "On invoice ") + inv.invoiceNumber + (inv.status === "Paid" ? "" : " (" + inv.status + ")"), inv.status === "Paid" ? "ok" : "info");
+    else chips += costChip("Claim from hospital - not invoiced yet", "warn");
+  } else chips += costChip(COST_COVERED_LABELS[c.coveredBy]||c.coveredBy, "plain");
+  if (c.paidBy === "The doctor" && c.coveredBy !== "Doctor") chips += c.doctorReimbursedAt ? costChip("Doctor reimbursed", "ok") : costChip("Reimburse doctor", "info");
+  if (c.paidBy !== "Hospital direct" && !costReceipts(c).length) chips += costChip("Receipt missing", "bad");
+  return chips;
+}
+function costDatesText(c){
+  if (!c.dateFrom) return "";
+  return c.dateTo && c.dateTo !== c.dateFrom ? fmtDate(c.dateFrom) + " to " + fmtDate(c.dateTo) : fmtDate(c.dateFrom);
+}
+function renderPlacementCostsTab(p){
+  var list = costsForPlacement(p.id);
+  var tdnPaid = 0, toClaim = 0, absorbed = 0, owedDoctor = 0;
+  list.forEach(function(c){
+    if (!c.booked) return;
+    var a = costAmount(c);
+    if (c.paidBy === "TDN") tdnPaid += a;
+    if (costIsUnclaimed(c)) toClaim += a;
+    if (c.coveredBy === "TDN" && c.paidBy !== "Hospital direct") absorbed += a;
+    if (c.paidBy === "The doctor" && c.coveredBy !== "Doctor" && !c.doctorReimbursedAt) owedDoctor += a;
+  });
+  var draft = invoicesForPlacement(p.id).filter(function(i){ return i.type === "agency" && i.status === "Draft"; })[0];
+  var tile = function(label, val, tone){ return '<div style="flex:1;min-width:150px;background:'+(tone||"var(--bg-soft,#F4F5F7)")+';border-radius:10px;padding:10px 12px;"><div style="font-size:12px;color:var(--ink-400,#667);">'+label+'</div><div style="font-size:20px;font-weight:600;">'+fmtMoney(val)+'</div></div>'; };
+  var html = '<div class="page-head" style="margin-bottom:12px;"><div></div><div>'+
+    (toClaim > 0 && draft ? '<button class="btn btn-sm" type="button" data-action="add-costs-to-invoice" data-placement-id="'+p.id+'" data-invoice-id="'+draft.id+'">Add unclaimed costs to draft invoice '+escapeHtml(draft.invoiceNumber)+'</button> ' : '')+
+    '<button class="btn btn-sm btn-primary" type="button" data-action="open-add-cost" data-placement-id="'+p.id+'">+ Add cost</button></div></div>';
+  if (!list.length){
+    return html + '<div class="empty"><h3>No costs yet</h3><p>Add flights, accommodation and car hire here as you book them. Costs to claim from the hospital are added to the invoice, at cost, when a timesheet is approved.</p></div>';
+  }
+  html += '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">'+tile("TDN has paid", tdnPaid)+tile("Still to claim back", toClaim, toClaim > 0 ? "#FBF0DC" : "")+
+    (owedDoctor > 0 ? tile("To reimburse the doctor", owedDoctor, "#E8F0FB") : "")+(absorbed > 0 ? tile("Absorbed by TDN", absorbed) : "")+'</div>';
+  html += '<div class="panel" data-costs-list>';
+  list.forEach(function(c, i){
+    var meta = [costDatesText(c), c.bookingRef ? "Ref " + c.bookingRef : "", c.booked ? ("Paid by " + (c.paidBy === "The doctor" ? "the doctor" : c.paidBy === "Hospital direct" ? "the hospital" : "TDN") + (c.paidDate ? " " + fmtDate(c.paidDate) : "")) : ""].filter(Boolean).join(" · ");
+    var recs = costReceipts(c);
+    html += '<div class="cost-row" data-cost-id="'+c.id+'" style="padding:12px 0;'+(i ? "border-top:1px solid var(--line,#E5E7EB);" : "")+'">'+
+      '<div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;"><div style="font-weight:600;">'+costIcon(c.costType)+' '+escapeHtml(c.costType)+(c.description ? ", " + escapeHtml(c.description) : "")+'</div>'+
+      '<div style="font-weight:600;white-space:nowrap;">'+(c.booked && costAmount(c) > 0 ? fmtMoney(costAmount(c)) : '<span style="color:var(--ink-400,#667);font-weight:400;">'+(c.booked ? "No amount" : "Not booked")+'</span>')+'</div></div>'+
+      (meta ? '<div style="font-size:12px;color:var(--ink-400,#667);margin:3px 0 6px;">'+escapeHtml(meta)+'</div>' : '<div style="height:6px;"></div>')+
+      (c.notes ? '<div style="font-size:13px;margin-bottom:6px;">'+escapeHtml(c.notes)+'</div>' : '')+
+      '<div>'+costChipsHtml(c)+'</div>'+
+      '<div style="margin-top:6px;">'+
+        recs.map(function(d){ return '<button class="btn btn-sm" type="button" data-action="download-document" data-id="'+d.id+'" title="'+escapeHtml(d.name)+'">&#128206; Receipt</button> '; }).join("")+
+        '<button class="btn btn-sm" type="button" data-action="open-edit-cost" data-id="'+c.id+'">Edit</button> '+
+        '<button class="btn btn-sm btn-danger" type="button" data-action="delete-cost" data-id="'+c.id+'">Delete</button>'+
+      '</div></div>';
+  });
+  html += '</div><div style="font-size:12px;color:var(--ink-400,#667);margin-top:8px;">Amounts include GST. Costs marked "Claim from hospital" are added to the TDN invoice at cost when a timesheet is approved.</div>';
+  return html;
+}
+function costFormModalHtml(placementId, existing){
+  var c = existing || { costType:"Flight", description:"", amount:"", bookingRef:"", dateFrom:"", dateTo:"", booked:true, paidBy:"TDN", coveredBy:"Hospital", paidDate: todayISO(), notes:"" };
+  var recs = existing ? costReceipts(existing) : [];
+  return '<h2>'+(existing ? "Edit cost" : "Add cost")+'</h2><form data-action="submit-cost" data-placement-id="'+placementId+'" data-id="'+(existing ? existing.id : "")+'">'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Type</label><select name="costType">'+selectOptionsHtml(COST_TYPES, c.costType)+'</select></div>'+
+      '<div class="form-row"><label>Status</label><select name="booked"><option value="yes"'+(c.booked?" selected":"")+'>Booked</option><option value="no"'+(c.booked?"":" selected")+'>Still to book</option></select></div>'+
+    '</div>'+
+    '<div class="form-row"><label>What is it</label><input type="text" name="description" value="'+escapeHtml(c.description)+'" placeholder="e.g. Sydney to Alice Springs, outbound" /></div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Amount ($, inc. GST)</label><input type="number" name="amount" min="0" step="0.01" value="'+escapeHtml(String(c.amount === "" ? "" : c.amount))+'" /></div>'+
+      '<div class="form-row"><label>Booking reference</label><input type="text" name="bookingRef" value="'+escapeHtml(c.bookingRef)+'" /></div>'+
+    '</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Travel / check-in / pick-up date</label><input type="date" name="dateFrom" value="'+escapeHtml(c.dateFrom)+'" /></div>'+
+      '<div class="form-row"><label>End date (if it runs over several days)</label><input type="date" name="dateTo" value="'+escapeHtml(c.dateTo)+'" /></div>'+
+    '</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Paid by</label><select name="paidBy">'+selectOptionsHtml(COST_PAID_BY, c.paidBy)+'</select></div>'+
+      '<div class="form-row"><label>Who covers it in the end</label><select name="coveredBy">'+COST_COVERED_BY.map(function(v){ return '<option value="'+v+'"'+(c.coveredBy===v?" selected":"")+'>'+COST_COVERED_LABELS[v]+'</option>'; }).join("")+'</select></div>'+
+    '</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Date paid</label><input type="date" name="paidDate" value="'+escapeHtml(c.paidDate)+'" /></div>'+
+      '<div class="form-row"><label>Receipt or booking confirmation</label><input type="file" name="receipt" accept=".pdf,image/*,.eml,.msg,.doc,.docx" multiple />'+(recs.length ? '<div style="font-size:12px;color:var(--ink-400,#667);margin-top:4px;">Already attached: '+recs.map(function(d){ return escapeHtml(d.name); }).join(", ")+'</div>' : '')+'</div>'+
+    '</div>'+
+    '<div class="form-row"><label>Notes</label><input type="text" name="notes" value="'+escapeHtml(c.notes)+'" /></div>'+
+    (existing ? '<div class="form-row"><label style="display:flex;gap:8px;align-items:center;font-weight:400;"><input type="checkbox" name="doctorReimbursed" '+(c.doctorReimbursedAt?"checked":"")+' style="width:auto;" /> The doctor has been reimbursed (only if the doctor paid)</label>'+
+      '<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-top:6px;"><input type="checkbox" name="recovered" '+(c.recoveredAt?"checked":"")+' style="width:auto;" /> The hospital has paid this back (tick only if it was settled outside a CRM invoice)</label></div>' : '')+
+    '<div class="form-actions"><button type="button" class="btn" data-action="close-modal">Cancel</button><button type="submit" class="btn btn-primary">'+(existing ? "Save" : "Add cost")+'</button></div>'+
+  '</form>';
+}
+function saveCostFromForm(form){
+  var fd = new FormData(form);
+  var id = form.getAttribute("data-id"), existing = id ? findCost(id) : null;
+  var booked = fd.get("booked") !== "no";
+  var amt = String(fd.get("amount")||"").trim();
+  if (booked && !(parseFloat(amt) > 0) && fd.get("paidBy") !== "Hospital direct"){ toast("Please add the amount, or set the status to Still to book."); return false; }
+  var c = existing || { id: uid("cost"), placementId: form.getAttribute("data-placement-id"), invoiceId: "", recoveredAt: "", doctorReimbursedAt: "", createdAt: Date.now() };
+  c.costType = fd.get("costType"); c.description = String(fd.get("description")||"").trim(); c.amount = amt === "" ? "" : Math.round(parseFloat(amt)*100)/100;
+  c.bookingRef = String(fd.get("bookingRef")||"").trim(); c.dateFrom = fd.get("dateFrom")||""; c.dateTo = fd.get("dateTo")||""; c.booked = booked;
+  c.paidBy = fd.get("paidBy"); c.coveredBy = fd.get("coveredBy"); c.paidDate = booked ? (fd.get("paidDate")||"") : ""; c.notes = String(fd.get("notes")||"").trim();
+  if (existing){
+    c.doctorReimbursedAt = fd.get("doctorReimbursed") ? (c.doctorReimbursedAt || new Date().toISOString()) : "";
+    c.recoveredAt = fd.get("recovered") ? (c.recoveredAt || new Date().toISOString()) : "";
+    sbUpdate("placement_costs", c.id, costToRow(c));
+  } else {
+    state.placementCosts.push(c);
+    sbInsert("placement_costs", costToRow(c));
+  }
+  var input = form.querySelector('input[name="receipt"]');
+  var files = input && input.files ? Array.prototype.slice.call(input.files) : [];
+  if (files.length){
+    Promise.all(files.map(function(f){ return addDocumentRecord("placement_cost", c.id, f, "Receipt", ""); })).then(function(){ persist(); render(); });
+  }
+  return true;
+}
+function deleteCost(id){
+  var c = findCost(id); if (!c) return;
+  costReceipts(c).slice().forEach(function(d){ deleteDocumentRecord(d.id); });
+  state.placementCosts = state.placementCosts.filter(function(x){ return x.id !== id; });
+  sbDelete("placement_costs", id);
+}
+// Adds every unclaimed cost on a placement to a draft TDN invoice, at cost (ex GST when the
+// invoice adds GST, so the hospital pays exactly what was spent).
+function addUnclaimedCostsToInvoice(placementId, invoiceId){
+  var inv = findInvoice(invoiceId); if (!inv) return 0;
+  var n = 0;
+  costsForPlacement(placementId).filter(costIsUnclaimed).forEach(function(c){
+    var price = inv.gstEnabled ? Math.round(costAmount(c) / 1.1 * 100) / 100 : costAmount(c);
+    addInvoiceLineItem(inv.id, { description: c.costType + (c.description ? " - " + c.description : "") + " (at cost)", qty: 1, unitPrice: price });
+    c.invoiceId = inv.id;
+    sbUpdate("placement_costs", c.id, { invoice_id: inv.id, invoiced_at: new Date().toISOString() });
+    n++;
+  });
+  return n;
+}
+// Every cost across all placements that is still to be claimed back from a hospital.
+function unclaimedCostsPanelHtml(){
+  var rows = (state.placementCosts||[]).filter(costIsUnclaimed);
+  if (!rows.length) return "";
+  var total = rows.reduce(function(s,c){ return s + costAmount(c); }, 0);
+  var html = '<div class="panel" data-unclaimed-costs style="margin-bottom:16px;border-left:4px solid #E0A93B;"><h2>Costs to claim back <span style="font-weight:400;font-size:14px;color:var(--ink-400,#667);">'+fmtMoney(total)+' across '+rows.length+' cost'+(rows.length===1?"":"s")+'</span></h2><div class="table-wrap"><table><thead><tr><th>Doctor</th><th>Hospital</th><th>Cost</th><th>Date</th><th>Amount</th></tr></thead><tbody>';
+  rows.forEach(function(c){
+    var p = findPlacement(c.placementId), d = p ? findDoctor(p.doctorId) : null, h = p ? findHospital(p.hospitalId) : null;
+    html += '<tr style="cursor:pointer;" onclick="location.hash=\'#/placements/'+c.placementId+'/costs\'"><td>'+escapeHtml(d ? d.name : "-")+'</td><td>'+escapeHtml(h ? h.name : "-")+'</td><td>'+escapeHtml(c.costType + (c.description ? ", " + c.description : ""))+'</td><td>'+escapeHtml(costDatesText(c))+'</td><td>'+fmtMoney(costAmount(c))+'</td></tr>';
+  });
+  return html + '</tbody></table></div></div>';
 }
 
 function renderPlacementAuditTab(p){
@@ -8010,6 +8195,7 @@ function lastSentAtForInvoice(id){
 function attachableDocumentsForInvoice(inv){
   var byId = {};
   documentsFor("placement", inv.placementId).forEach(function(d){ byId[d.id] = d; });
+  costsForPlacement(inv.placementId).forEach(function(c){ if (c.invoiceId === inv.id) costReceipts(c).forEach(function(d){ byId[d.id] = d; }); });
   documentsFor("doctor", inv.doctorId).forEach(function(d){ if (!isSensitiveDoc(d)) byId[d.id] = d; });
   documentsFor("hospital", inv.hospitalId).forEach(function(d){ byId[d.id] = d; });
   return Object.keys(byId).map(function(id){ return byId[id]; }).sort(function(a,b){ return b.uploadedAt - a.uploadedAt; });
@@ -8061,6 +8247,7 @@ function emailInvoiceModalHtml(inv, isReminder){
 function renderInvoicesList(){
   var f = uiFilters.invoices;
   var html = '<div class="page-head"><div><h1>Invoices</h1><div class="sub">'+state.invoices.length+' total</div></div></div>';
+  html += unclaimedCostsPanelHtml();
   if (state.invoices.length === 0){
     html += '<div class="empty"><h3>No invoices yet</h3><p>Create doctor wage or agency fee invoices from a placement\'s Invoices tab.</p></div>';
     return html;
@@ -9621,6 +9808,17 @@ document.addEventListener("click", function(e){
   }
   else if (action === "delete-task"){ deleteTask(actEl.getAttribute("data-id")); persist(); }
   else if (action === "delete-document"){ deleteDocumentRecord(actEl.getAttribute("data-id")); persist(); }
+  else if (action === "open-add-cost"){ openModal(costFormModalHtml(actEl.getAttribute("data-placement-id"), null)); }
+  else if (action === "open-edit-cost"){ var ecost = findCost(actEl.getAttribute("data-id")); if (ecost) openModal(costFormModalHtml(ecost.placementId, ecost)); }
+  else if (action === "delete-cost"){
+    var dcost = findCost(actEl.getAttribute("data-id"));
+    if (dcost && actEl.getAttribute("data-armed") !== "1"){ actEl.setAttribute("data-armed", "1"); actEl.textContent = "Click again to delete"; }
+    else if (dcost){ deleteCost(dcost.id); persist(); render(); toast("Cost deleted."); }
+  }
+  else if (action === "add-costs-to-invoice"){
+    var nAdded = addUnclaimedCostsToInvoice(actEl.getAttribute("data-placement-id"), actEl.getAttribute("data-invoice-id"));
+    persist(); render(); toast(nAdded ? nAdded + " cost" + (nAdded===1?"":"s") + " added to the draft invoice." : "Nothing to add.");
+  }
   else if (action === "toggle-credential-category"){
     var expandKeyT = actEl.getAttribute("data-doctor") + ":" + actEl.getAttribute("data-category");
     expandedCredentialCategories[expandKeyT] = !expandedCredentialCategories[expandKeyT];
@@ -10319,6 +10517,8 @@ document.addEventListener("submit", function(e){
     if (editPlErr){ toast(editPlErr); return; }
     updatePlacement(form.getAttribute("data-id"), placementDataFromForm(fd));
     closeModal(); persist();
+  } else if (action === "submit-cost"){
+    if (saveCostFromForm(form)){ closeModal(); persist(); render(); toast("Cost saved."); }
   } else if (action === "submit-add-task"){
     var linked = fd.get("linked") || "";
     var linkedType = null, linkedId = null;
