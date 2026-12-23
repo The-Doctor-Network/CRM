@@ -7850,13 +7850,13 @@ var COST_COVERED_LABELS = { "Hospital":"Claim from hospital", "TDN":"TDN absorbs
 function rowToCost(r){
   return { id: r.id, placementId: r.placement_id, costType: r.cost_type||"Other", description: r.description||"", amount: r.amount === null || r.amount === undefined ? "" : Number(r.amount),
     bookingRef: r.booking_ref||"", dateFrom: r.date_from||"", dateTo: r.date_to||"", booked: r.booked !== false, paidBy: r.paid_by||"TDN", coveredBy: r.covered_by||"Hospital",
-    paidDate: r.paid_date||"", invoiceId: r.invoice_id||"", recoveredAt: r.recovered_at||"", doctorReimbursedAt: r.doctor_reimbursed_at||"", notes: r.notes||"",
+    paidDate: r.paid_date||"", invoiceId: r.invoice_id||"", externalClaim: r.external_claim||"", externalInvoiceRef: r.external_invoice_ref||"", recoveredAt: r.recovered_at||"", doctorReimbursedAt: r.doctor_reimbursed_at||"", notes: r.notes||"",
     createdAt: r.created_at ? new Date(r.created_at).getTime() : Date.now() };
 }
 function costToRow(c){
   return { id: c.id, placement_id: c.placementId, cost_type: c.costType, description: c.description||null, amount: c.amount === "" || c.amount === null ? null : Number(c.amount),
     booking_ref: c.bookingRef||null, date_from: c.dateFrom||null, date_to: c.dateTo||null, booked: !!c.booked, paid_by: c.paidBy, covered_by: c.coveredBy,
-    paid_date: c.paidDate||null, invoice_id: c.invoiceId||null, recovered_at: c.recoveredAt||null, doctor_reimbursed_at: c.doctorReimbursedAt||null, notes: c.notes||null,
+    paid_date: c.paidDate||null, invoice_id: c.invoiceId||null, external_claim: c.externalClaim||null, external_invoice_ref: c.externalInvoiceRef||null, recovered_at: c.recoveredAt||null, doctor_reimbursed_at: c.doctorReimbursedAt||null, notes: c.notes||null,
     created_by: getViewerName(), updated_at: new Date().toISOString() };
 }
 function findCost(id){ var l = state.placementCosts||[]; for (var i=0;i<l.length;i++){ if (l[i].id===id) return l[i]; } return null; }
@@ -7865,9 +7865,11 @@ function costsForPlacement(pid){
     .sort(function(a,b){ return (a.dateFrom||"9999") < (b.dateFrom||"9999") ? -1 : (a.dateFrom||"9999") > (b.dateFrom||"9999") ? 1 : a.createdAt - b.createdAt; });
 }
 function costAmount(c){ var n = parseFloat(c.amount); return isNaN(n) ? 0 : n; }
+function costDoctorClaimsDirect(c){ return c.paidBy === "The doctor" && c.externalClaim === "Doctor"; }
 function costInvoice(c){ return c.invoiceId ? findInvoice(c.invoiceId) : null; }
-// A cost still to be claimed: TDN or the doctor paid, the hospital covers it, and it isn't on an invoice yet.
-function costIsUnclaimed(c){ return c.booked && c.coveredBy === "Hospital" && c.paidBy !== "Hospital direct" && costAmount(c) > 0 && !costInvoice(c) && !c.recoveredAt; }
+// A cost still to be claimed: TDN or the doctor paid, the hospital covers it, and it isn't on an invoice yet
+// (in the CRM, or outside it - e.g. a Xero invoice, or the doctor's own invoice to the hospital).
+function costIsUnclaimed(c){ return c.booked && c.coveredBy === "Hospital" && c.paidBy !== "Hospital direct" && costAmount(c) > 0 && !costInvoice(c) && !c.recoveredAt && !c.externalClaim; }
 function costReceipts(c){ return documentsFor("placement_cost", c.id); }
 function costIcon(t){ return t === "Flight" ? "&#9992;" : t === "Accommodation" ? "&#127968;" : t === "Car hire" ? "&#128663;" : "&#128179;"; }
 function costChip(text, tone){
@@ -7881,10 +7883,12 @@ function costChipsHtml(c){
   else if (c.coveredBy === "Hospital"){
     var inv = costInvoice(c);
     if (c.recoveredAt) chips += costChip("Paid back by hospital", "ok");
+    else if (c.externalClaim === "Doctor") chips += costChip("Doctor claiming direct" + (c.externalInvoiceRef ? " on " + c.externalInvoiceRef : ""), "info");
+    else if (c.externalClaim) chips += costChip("Claimed" + (c.externalInvoiceRef ? " on " + c.externalInvoiceRef : " outside the CRM"), "info");
     else if (inv) chips += costChip((inv.status === "Paid" ? "Paid back - " : "On invoice ") + inv.invoiceNumber + (inv.status === "Paid" ? "" : " (" + inv.status + ")"), inv.status === "Paid" ? "ok" : "info");
     else chips += costChip("Claim from hospital - not invoiced yet", "warn");
   } else chips += costChip(COST_COVERED_LABELS[c.coveredBy]||c.coveredBy, "plain");
-  if (c.paidBy === "The doctor" && c.coveredBy !== "Doctor") chips += c.doctorReimbursedAt ? costChip("Doctor reimbursed", "ok") : costChip("Reimburse doctor", "info");
+  if (c.paidBy === "The doctor" && c.coveredBy !== "Doctor" && !costDoctorClaimsDirect(c)) chips += c.doctorReimbursedAt ? costChip("Doctor reimbursed", "ok") : costChip("Reimburse doctor", "info");
   if (c.paidBy !== "Hospital direct" && !costReceipts(c).length) chips += costChip("Receipt missing", "bad");
   return chips;
 }
@@ -7901,7 +7905,7 @@ function renderPlacementCostsTab(p){
     if (c.paidBy === "TDN") tdnPaid += a;
     if (costIsUnclaimed(c)) toClaim += a;
     if (c.coveredBy === "TDN" && c.paidBy !== "Hospital direct") absorbed += a;
-    if (c.paidBy === "The doctor" && c.coveredBy !== "Doctor" && !c.doctorReimbursedAt) owedDoctor += a;
+    if (c.paidBy === "The doctor" && c.coveredBy !== "Doctor" && !c.doctorReimbursedAt && !costDoctorClaimsDirect(c)) owedDoctor += a;
   });
   var draft = invoicesForPlacement(p.id).filter(function(i){ return i.type === "agency" && i.status === "Draft"; })[0];
   var tile = function(label, val, tone){ return '<div style="flex:1;min-width:150px;background:'+(tone||"var(--bg-soft,#F4F5F7)")+';border-radius:10px;padding:10px 12px;"><div style="font-size:12px;color:var(--ink-400,#667);">'+label+'</div><div style="font-size:20px;font-weight:600;">'+fmtMoney(val)+'</div></div>'; };
@@ -7957,6 +7961,13 @@ function costFormModalHtml(placementId, existing){
       '<div class="form-row"><label>Date paid</label><input type="date" name="paidDate" value="'+escapeHtml(c.paidDate)+'" /></div>'+
       '<div class="form-row"><label>Receipt or booking confirmation</label><input type="file" name="receipt" accept=".pdf,image/*,.eml,.msg,.doc,.docx" multiple />'+(recs.length ? '<div style="font-size:12px;color:var(--ink-400,#667);margin-top:4px;">Already attached: '+recs.map(function(d){ return escapeHtml(d.name); }).join(", ")+'</div>' : '')+'</div>'+
     '</div>'+
+    '<div class="two-col">'+
+      '<div class="form-row"><label>Invoiced outside the CRM?</label><select name="externalClaim">'+
+        [["","No - claim it on a CRM invoice"],["TDN","Yes - on a TDN invoice outside the CRM (e.g. Xero)"],["Doctor","Yes - on the doctor\'s own invoice to the hospital"]].map(function(o){ return '<option value="'+o[0]+'"'+((c.externalClaim||"")===o[0]?" selected":"")+'>'+o[1]+'</option>'; }).join("")+
+      '</select></div>'+
+      '<div class="form-row"><label>Outside invoice number</label><input type="text" name="externalInvoiceRef" value="'+escapeHtml(c.externalInvoiceRef||"")+'" placeholder="e.g. TDN-0001" /></div>'+
+    '</div>'+
+    '<div style="font-size:12px;color:var(--ink-400,#667);margin:-4px 0 10px;">Costs invoiced outside the CRM are never added to a CRM invoice automatically, so the hospital isn\'t billed twice.</div>'+
     '<div class="form-row"><label>Notes</label><input type="text" name="notes" value="'+escapeHtml(c.notes)+'" /></div>'+
     (existing ? '<div class="form-row"><label style="display:flex;gap:8px;align-items:center;font-weight:400;"><input type="checkbox" name="doctorReimbursed" '+(c.doctorReimbursedAt?"checked":"")+' style="width:auto;" /> The doctor has been reimbursed (only if the doctor paid)</label>'+
       '<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin-top:6px;"><input type="checkbox" name="recovered" '+(c.recoveredAt?"checked":"")+' style="width:auto;" /> The hospital has paid this back (tick only if it was settled outside a CRM invoice)</label></div>' : '')+
@@ -7972,7 +7983,7 @@ function saveCostFromForm(form){
   var c = existing || { id: uid("cost"), placementId: form.getAttribute("data-placement-id"), invoiceId: "", recoveredAt: "", doctorReimbursedAt: "", createdAt: Date.now() };
   c.costType = fd.get("costType"); c.description = String(fd.get("description")||"").trim(); c.amount = amt === "" ? "" : Math.round(parseFloat(amt)*100)/100;
   c.bookingRef = String(fd.get("bookingRef")||"").trim(); c.dateFrom = fd.get("dateFrom")||""; c.dateTo = fd.get("dateTo")||""; c.booked = booked;
-  c.paidBy = fd.get("paidBy"); c.coveredBy = fd.get("coveredBy"); c.paidDate = booked ? (fd.get("paidDate")||"") : ""; c.notes = String(fd.get("notes")||"").trim();
+  c.paidBy = fd.get("paidBy"); c.coveredBy = fd.get("coveredBy"); c.externalClaim = fd.get("externalClaim")||""; c.externalInvoiceRef = c.externalClaim ? String(fd.get("externalInvoiceRef")||"").trim() : ""; c.paidDate = booked ? (fd.get("paidDate")||"") : ""; c.notes = String(fd.get("notes")||"").trim();
   if (existing){
     c.doctorReimbursedAt = fd.get("doctorReimbursed") ? (c.doctorReimbursedAt || new Date().toISOString()) : "";
     c.recoveredAt = fd.get("recovered") ? (c.recoveredAt || new Date().toISOString()) : "";
